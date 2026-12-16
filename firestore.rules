@@ -1,35 +1,197 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Users profile collection
+    function hasRole(roleName) {
+      return request.auth != null
+        && request.auth.token.get('role', 'citizen') == roleName;
+    }
+
+    function hasRecognizedRole() {
+      return hasRole('citizen')
+        || hasRole('officer')
+        || hasRole('engineer')
+        || hasRole('admin');
+    }
+
+    function isOfficial() {
+      return hasRole('officer') || hasRole('engineer') || hasRole('admin');
+    }
+
+    function canRepair() {
+      return hasRole('officer') || hasRole('engineer') || hasRole('admin');
+    }
+
+    function canInspect() {
+      return hasRole('engineer') || hasRole('admin');
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
     match /users/{userId} {
-      allow read: if true;
-      allow write: if request.auth != null && request.auth.uid == userId;
+      function profileFieldsAreSafe() {
+        return request.resource.data.keys().hasOnly([
+            'uid',
+            'email',
+            'displayName',
+            'photoURL',
+            'lastLoginAt'
+          ])
+          && request.resource.data.uid == userId;
+      }
+
+      allow get: if hasRecognizedRole() && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if hasRecognizedRole()
+        && request.auth.uid == userId
+        && profileFieldsAreSafe();
+      allow update: if hasRecognizedRole()
+        && request.auth.uid == userId
+        && profileFieldsAreSafe()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'email',
+          'displayName',
+          'photoURL',
+          'lastLoginAt',
+          'role'
+        ]);
+      allow delete: if false;
     }
 
-    // Complaints collection
     match /complaints/{complaintId} {
-      allow read: if true;
-      allow create: if true;
-      allow update, delete: if true;
+      allow get: if hasRecognizedRole()
+        && (isOfficial() || (
+          hasRole('citizen')
+          && resource.data.citizenUid == request.auth.uid
+        ));
+      allow list: if hasRecognizedRole()
+        && (isOfficial() || (
+          hasRole('citizen')
+          && resource.data.citizenUid == request.auth.uid
+        ));
+      allow create: if hasRecognizedRole()
+        && request.auth.uid == request.resource.data.citizenUid
+        && request.resource.data.id == complaintId
+        && request.resource.data.status == 'reported'
+        && request.resource.data.keys().hasAll([
+          'id',
+          'category',
+          'title',
+          'description',
+          'area',
+          'zone',
+          'ward',
+          'latitude',
+          'longitude',
+          'createdAt',
+          'severity',
+          'status',
+          'citizenUid'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id',
+          'category',
+          'title',
+          'description',
+          'originalLanguage',
+          'englishTranslation',
+          'area',
+          'zone',
+          'ward',
+          'landmark',
+          'latitude',
+          'longitude',
+          'createdAt',
+          'severity',
+          'status',
+          'photoUrl',
+          'citizenName',
+          'citizenPhone',
+          'citizenUid'
+        ]);
+      allow update, delete: if false;
     }
 
-    // Recurrence clusters and municipal telemetry
     match /clusters/{clusterId} {
-      allow read: if true;
-      allow write: if true;
+      allow read: if hasRecognizedRole() && isOfficial();
+      allow write: if false;
 
       match /repairs/{repairId} {
-        allow read, write: if true;
+        allow read: if hasRecognizedRole() && isOfficial();
+        allow create: if hasRecognizedRole()
+          && canRepair()
+          && request.resource.data.officerUid == request.auth.uid
+          && request.resource.data.id == repairId
+          && request.resource.data.keys().hasAll([
+            'id',
+            'officerUid',
+            'workType',
+            'description'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'id',
+            'officerUid',
+            'interventionDate',
+            'contractorAgency',
+            'workType',
+            'description',
+            'estimatedCostINR',
+            'beforePhotoUrl',
+            'duringPhotoUrl',
+            'workCompletedAt'
+          ]);
+        allow update, delete: if false;
       }
 
       match /inspections/{inspectionId} {
-        allow read, write: if true;
+        allow read: if hasRecognizedRole() && isOfficial();
+        allow create: if hasRecognizedRole()
+          && canInspect()
+          && request.resource.data.inspectorUid == request.auth.uid
+          && request.resource.data.id == inspectionId
+          && request.resource.data.keys().hasAll([
+            'id',
+            'inspectorUid',
+            'inspectionFindings',
+            'waterFlowClearanceObserved',
+            'siltLevelCM',
+            'approvalStatus'
+          ])
+          && request.resource.data.inspectionFindings is string
+          && request.resource.data.inspectionFindings.size() > 0
+          && request.resource.data.keys().hasOnly([
+            'id',
+            'inspectorUid',
+            'inspectionDate',
+            'inspectionFindings',
+            'waterFlowClearanceObserved',
+            'siltLevelCM',
+            'approvalStatus',
+            'afterPhotoUrl',
+            'verifiedAt'
+          ])
+          && request.resource.data.waterFlowClearanceObserved is bool
+          && request.resource.data.siltLevelCM is number
+          && request.resource.data.siltLevelCM >= 0
+          && request.resource.data.approvalStatus in [
+            'approved_verified',
+            'rejected_rework_needed'
+          ]
+          && (
+            request.resource.data.approvalStatus != 'approved_verified'
+            || (
+              request.resource.data.waterFlowClearanceObserved == true
+              && request.resource.data.siltLevelCM <= 10
+            )
+          );
+        allow update, delete: if false;
       }
     }
 
-    match /{document=**} {
-      allow read, write: if true;
+    match /auditLogs/{logId} {
+      allow read: if hasRecognizedRole() && isAdmin();
+      allow write: if false;
     }
   }
 }

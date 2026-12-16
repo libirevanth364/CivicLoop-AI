@@ -42,6 +42,7 @@ interface Props {
   onResetDemo: () => void;
   isResetting: boolean;
   currentUser: FirebaseUser | null;
+  isAdmin: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
   mobileOpen?: boolean;
@@ -56,6 +57,7 @@ export const Sidebar: React.FC<Props> = ({
   onResetDemo,
   isResetting,
   currentUser,
+  isAdmin,
   onSignIn,
   onSignOut,
   mobileOpen = false,
@@ -212,20 +214,20 @@ export const Sidebar: React.FC<Props> = ({
             {currentUser?.photoURL ? (
               <img
                 src={currentUser.photoURL}
-                alt={currentUser.displayName || 'Officer'}
+                alt={currentUser.displayName || 'Signed-in user'}
                 className="w-7 h-7 rounded-full border border-indigo-200 object-cover shrink-0"
               />
             ) : (
               <div className="w-7 h-7 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
-                KR
+                CL
               </div>
             )}
             <div className="min-w-0">
               <p className="text-xs font-bold text-gray-900 truncate">
-                {currentUser?.displayName || 'Er. K. Ramanathan'}
+                {currentUser?.displayName || 'CivicLoop User'}
               </p>
               <p className="text-[10px] text-gray-500 truncate">
-                Superintending Engineer
+                {currentUser ? 'Authenticated account' : 'Sign in to continue'}
               </p>
             </div>
           </div>
@@ -250,15 +252,17 @@ export const Sidebar: React.FC<Props> = ({
         </div>
 
         {/* Reset Demo Button */}
-        <button
-          onClick={onResetDemo}
-          disabled={isResetting}
-          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 hover:text-gray-900 text-[11px] font-medium shadow-2xs transition cursor-pointer disabled:opacity-50"
-          title="Restore baseline 16 Chennai complaints and 10 clusters"
-        >
-          <RefreshCw className={`w-3 h-3 ${isResetting ? 'animate-spin' : ''}`} />
-          <span>{t.resetDemo}</span>
-        </button>
+        {isAdmin && (
+          <button
+            onClick={onResetDemo}
+            disabled={isResetting}
+            className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 hover:text-gray-900 text-[11px] font-medium shadow-2xs transition cursor-pointer disabled:opacity-50"
+            title="Restore baseline 16 Chennai complaints and 10 clusters"
+          >
+            <RefreshCw className={`w-3 h-3 ${isResetting ? 'animate-spin' : ''}`} />
+            <span>{t.resetDemo}</span>
+          </button>
+        )}
       </div>
     </aside>
   );

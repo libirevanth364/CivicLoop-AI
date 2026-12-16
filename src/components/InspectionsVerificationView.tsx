@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { authenticatedFetch } from '../firebase';
 import { RecurrenceCluster, RepairRecord, InspectionRecord } from '../types';
 import { Language, translations } from '../i18n';
 import {
@@ -39,8 +40,6 @@ export const InspectionsVerificationView: React.FC<Props> = ({
   const [activeFormTab, setActiveFormTab] = useState<'inspection' | 'repair'>('inspection');
 
   // Repair Form State
-  const [officerName, setOfficerName] = useState('Er. S. Rajendran');
-  const [officerDesignation, setOfficerDesignation] = useState('Assistant Executive Engineer (SWD), Zone 13');
   const [contractorAgency, setContractorAgency] = useState('Metro Rapid Desilting & Civil Infra Ltd');
   const [workType, setWorkType] = useState('Stormwater Box Culvert Desilting & Invert Restoration');
   const [repairDescription, setRepairDescription] = useState('Excavated and transported 12 cubic meters of silt from culvert barrel. Installed 50mm heavy trash grate at the junction.');
@@ -48,13 +47,11 @@ export const InspectionsVerificationView: React.FC<Props> = ({
   const [isSubmittingRepair, setIsSubmittingRepair] = useState(false);
 
   // Inspection Form State
-  const [inspectorName, setInspectorName] = useState('Er. M. Geetha');
-  const [inspectorDesignation, setInspectorDesignation] = useState('Executive Engineer (SWD Quality Control), GCC');
-  const [inspectionFindings, setInspectionFindings] = useState('Physical measurement verified 95% barrel clearance. Full gravity water discharge observed. Flap gate checked.');
-  const [waterFlowClearanceObserved, setWaterFlowClearanceObserved] = useState(true);
-  const [siltLevelCM, setSiltLevelCM] = useState(4);
-  const [approvalStatus, setApprovalStatus] = useState<'approved_verified' | 'rejected_rework_needed'>('approved_verified');
-  const [afterPhotoUrl, setAfterPhotoUrl] = useState('https://images.unsplash.com/photo-1584467735871-8e85353a8413?w=800&auto=format&fit=crop&q=80');
+  const [inspectionFindings, setInspectionFindings] = useState('');
+  const [waterFlowClearanceObserved, setWaterFlowClearanceObserved] = useState(false);
+  const [siltLevelCM, setSiltLevelCM] = useState<number | ''>('');
+  const [approvalStatus, setApprovalStatus] = useState<'approved_verified' | 'rejected_rework_needed' | ''>('');
+  const [afterPhotoUrl, setAfterPhotoUrl] = useState('');
   const [isSubmittingInspection, setIsSubmittingInspection] = useState(false);
 
   const [feedback, setFeedback] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -73,12 +70,10 @@ export const InspectionsVerificationView: React.FC<Props> = ({
     setIsSubmittingRepair(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/clusters/${selectedClusterId}/repair`, {
+      const res = await authenticatedFetch(`/api/clusters/${selectedClusterId}/repair`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          officerName,
-          officerDesignation,
           contractorAgency,
           workType,
           description: repairDescription,
@@ -110,12 +105,10 @@ export const InspectionsVerificationView: React.FC<Props> = ({
     setIsSubmittingInspection(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/clusters/${selectedClusterId}/inspection`, {
+      const res = await authenticatedFetch(`/api/clusters/${selectedClusterId}/inspection`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          inspectorName,
-          inspectorDesignation,
           inspectionFindings,
           waterFlowClearanceObserved,
           siltLevelCM,
@@ -263,33 +256,10 @@ export const InspectionsVerificationView: React.FC<Props> = ({
           {/* Form Content */}
           {activeFormTab === 'inspection' ? (
             <form onSubmit={handleLogInspection} className="space-y-4 pt-1">
+              <p className="text-xs text-gray-500">
+                The verified Firebase account UID is recorded as the inspector.
+              </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                <div>
-                  <label className="block text-gray-700 font-semibold mb-1">
-                    Quality Control Inspector Name
-                  </label>
-                  <input
-                    type="text"
-                    value={inspectorName}
-                    onChange={(e) => setInspectorName(e.target.value)}
-                    required
-                    className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-600"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-gray-700 font-semibold mb-1">
-                    Inspector Designation & Authority
-                  </label>
-                  <input
-                    type="text"
-                    value={inspectorDesignation}
-                    onChange={(e) => setInspectorDesignation(e.target.value)}
-                    required
-                    className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-600"
-                  />
-                </div>
-
                 <div>
                   <label className="block text-gray-700 font-semibold mb-1">
                     Residual Silt Level (Centimeters)
@@ -299,7 +269,7 @@ export const InspectionsVerificationView: React.FC<Props> = ({
                     min="0"
                     max="100"
                     value={siltLevelCM}
-                    onChange={(e) => setSiltLevelCM(Number(e.target.value))}
+                    onChange={(e) => setSiltLevelCM(e.target.value === '' ? '' : Number(e.target.value))}
                     required
                     className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-600"
                   />
@@ -314,9 +284,15 @@ export const InspectionsVerificationView: React.FC<Props> = ({
                   </label>
                   <select
                     value={approvalStatus}
-                    onChange={(e) => setApprovalStatus(e.target.value as any)}
+                    onChange={(e) => setApprovalStatus(
+                      e.target.value === 'approved_verified' || e.target.value === 'rejected_rework_needed'
+                        ? e.target.value
+                        : ''
+                    )}
                     className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-600"
+                    required
                   >
+                    <option value="" disabled>Select an outcome</option>
                     <option value="approved_verified">
                       ✅ Approved & Verified (Mark Cluster as Verified Resolved)
                     </option>
@@ -371,33 +347,10 @@ export const InspectionsVerificationView: React.FC<Props> = ({
             </form>
           ) : (
             <form onSubmit={handleLogRepair} className="space-y-4 pt-1">
+              <p className="text-xs text-gray-500">
+                The verified Firebase account UID is recorded as the responsible officer.
+              </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                <div>
-                  <label className="block text-gray-700 font-semibold mb-1">
-                    Assigned Ward Officer / Engineer Name
-                  </label>
-                  <input
-                    type="text"
-                    value={officerName}
-                    onChange={(e) => setOfficerName(e.target.value)}
-                    required
-                    className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-gray-700 font-semibold mb-1">
-                    Officer Designation & Zone
-                  </label>
-                  <input
-                    type="text"
-                    value={officerDesignation}
-                    onChange={(e) => setOfficerDesignation(e.target.value)}
-                    required
-                    className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
-                  />
-                </div>
-
                 <div>
                   <label className="block text-gray-700 font-semibold mb-1">
                     Contractor / Execution Agency

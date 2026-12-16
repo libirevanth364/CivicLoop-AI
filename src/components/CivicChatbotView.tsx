@@ -10,12 +10,10 @@ import {
   ExternalLink,
   Shield,
   Layers,
-  Zap,
-  Brain,
-  Globe,
   RefreshCw
 } from 'lucide-react';
 import { Language, translations } from '../i18n';
+import { authenticatedFetch } from '../firebase';
 
 interface ChatMessage {
   id: string;
@@ -43,7 +41,6 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
       content:
         'Vanakkam! I am the CivicLoop AI Municipal Assistant for Greater Chennai Corporation. You can query me on chronic flood recurrence hotspots, hydrological root-cause hypotheses, ward inspection protocols, or search nearby Chennai relief centers using Google Maps Grounding.',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      modelUsed: 'gemini-3.5-flash',
     },
   ]);
 
@@ -52,12 +49,6 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
 
   // Bot Role
   const [selectedRole, setSelectedRole] = useState<'hydrologist' | 'citizen_guide' | 'ward_officer'>('hydrologist');
-
-  // Model tier per instructions:
-  // - gemini-3.1-pro-preview for complex tasks
-  // - gemini-3.5-flash for general tasks
-  // - gemini-3.1-flash-lite for tasks that should happen fast
-  const [modelTier, setModelTier] = useState<'fast' | 'general' | 'complex'>('general');
 
   // Maps Grounding toggle
   const [enableMapsGrounding, setEnableMapsGrounding] = useState(false);
@@ -93,7 +84,7 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
     try {
       if (enableMapsGrounding) {
         // Query Maps Grounding endpoint
-        const res = await fetch('/api/maps-grounding', {
+        const res = await authenticatedFetch('/api/maps-grounding', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -103,15 +94,21 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
           }),
         });
         const data = await res.json();
+        if (!res.ok) {
+          throw new Error(typeof data.error === 'string' ? data.error : 'Maps grounding is unavailable.');
+        }
+        if (typeof data.text !== 'string' || !Array.isArray(data.sources)) {
+          throw new Error('Maps grounding returned an invalid response.');
+        }
 
         setMessages((prev) => [
           ...prev,
           {
             id: `bot-${Date.now()}`,
             role: 'assistant',
-            content: data.text || 'Location intelligence retrieved.',
+            content: data.text,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            modelUsed: data.modelUsed || 'gemini-3.5-flash (Google Maps)',
+            modelUsed: data.modelUsed,
             groundingSources: data.sources || [],
           },
         ]);
@@ -122,23 +119,28 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
           content: m.content,
         }));
 
-        const res = await fetch('/api/chat', {
+        const res = await authenticatedFetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             messages: apiMessages,
             role: selectedRole,
-            modelTier,
           }),
         });
 
         const data = await res.json();
+        if (!res.ok) {
+          throw new Error(typeof data.error === 'string' ? data.error : 'Chat service is unavailable.');
+        }
+        if (typeof data.reply !== 'string' || !data.reply.trim()) {
+        throw new Error('Chat service returned an invalid response.');
+        }
         setMessages((prev) => [
           ...prev,
           {
             id: `bot-${Date.now()}`,
             role: 'assistant',
-            content: data.reply || 'No response generated.',
+            content: data.reply,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             modelUsed: data.modelUsed,
           },
@@ -146,12 +148,15 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
       }
     } catch (err) {
       console.error('Chat send error:', err);
+      const errorMessage = err instanceof Error
+        ? err.message
+        : 'Unable to reach the civic assistant. Please try again.';
       setMessages((prev) => [
         ...prev,
         {
           id: `bot-err-${Date.now()}`,
           role: 'assistant',
-          content: 'Error communicating with Gemini service. Please verify network connection.',
+          content: errorMessage,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -167,7 +172,6 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
         role: 'assistant',
         content: 'Conversation history reset. How can I assist you with Chennai civic drainage intelligence?',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        modelUsed: 'gemini-3.5-flash',
       },
     ]);
   };
@@ -198,23 +202,18 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
           {/* Role selector */}
           <select
             value={selectedRole}
-            onChange={(e) => setSelectedRole(e.target.value as any)}
+            onChange={(e) => setSelectedRole(
+              e.target.value === 'hydrologist'
+              || e.target.value === 'citizen_guide'
+              || e.target.value === 'ward_officer'
+                ? e.target.value
+                : 'hydrologist'
+            )}
             className="bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
           >
             <option value="hydrologist">🌊 Hydrology Specialist</option>
             <option value="ward_officer">📋 Ward Executive Engineer</option>
             <option value="citizen_guide">🤝 Citizen Assistant</option>
-          </select>
-
-          {/* Model tier selector */}
-          <select
-            value={modelTier}
-            onChange={(e) => setModelTier(e.target.value as any)}
-            className="bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
-          >
-            <option value="general">Gemini 3.5 Flash</option>
-            <option value="complex">Gemini 3.1 Pro Preview</option>
-            <option value="fast">Gemini 3.1 Flash Lite</option>
           </select>
 
           {/* Google Maps Grounding Toggle */}

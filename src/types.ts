@@ -26,6 +26,7 @@ export type ResponsibleDepartment =
 
 export interface Complaint {
   id: string;
+  citizenUid?: string;
   category: ComplaintCategory;
   title: string;
   description: string;
@@ -97,6 +98,7 @@ export interface AIAnalysis {
 
 export interface RepairRecord {
   id: string;
+  officerUid?: string;
   interventionDate: string;
   officerName: string;
   officerDesignation: string;
@@ -111,6 +113,7 @@ export interface RepairRecord {
 
 export interface InspectionRecord {
   id: string;
+  inspectorUid?: string;
   inspectionDate: string;
   inspectorName: string;
   inspectorDesignation: string;

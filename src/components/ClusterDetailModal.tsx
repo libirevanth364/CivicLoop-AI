@@ -9,6 +9,7 @@ import {
 import { PriorityScoreBadge } from './PriorityScoreBadge';
 import { Language, translations } from '../i18n';
 import { exportClusterReportPDF } from '../utils/pdfExport';
+import { authenticatedFetch } from '../firebase';
 import {
   X,
   Sparkles,
@@ -58,23 +59,22 @@ export const ClusterDetailModal: React.FC<Props> = ({
   const [showLogInspectionModal, setShowLogInspectionModal] = useState(false);
 
   // Form states
-  const [repairOfficer, setRepairOfficer] = useState('Er. S. Rajendran');
-  const [repairWorkType, setRepairWorkType] = useState('Box Culvert Desilting & Sump Cleanout');
-  const [repairContractor, setRepairContractor] = useState('Metro Rapid Infra Ltd');
-  const [repairDesc, setRepairDesc] = useState('Excavated and cleared 14 cubic meters of hardened sludge. Repaired damaged grate.');
-  const [repairCost, setRepairCost] = useState(120000);
+  const [repairWorkType, setRepairWorkType] = useState('');
+  const [repairContractor, setRepairContractor] = useState('');
+  const [repairDesc, setRepairDesc] = useState('');
 
-  const [inspectOfficer, setInspectOfficer] = useState('Er. M. Geetha');
-  const [inspectFindings, setInspectFindings] = useState('Verified 100% unobstructed gravity flow. Measured silt level 4cm.');
-  const [inspectSilt, setInspectSilt] = useState(4);
-  const [inspectApproval, setInspectApproval] = useState<'approved_verified' | 'rejected_rework_needed'>('approved_verified');
+  const [inspectFindings, setInspectFindings] = useState('');
+  const [inspectSilt, setInspectSilt] = useState<number | ''>('');
+  const [inspectApproval, setInspectApproval] = useState<'approved_verified' | 'rejected_rework_needed' | ''>('');
+  const [inspectWaterFlow, setInspectWaterFlow] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   // Load complaints for this cluster
   React.useEffect(() => {
     async function loadData() {
       setIsLoadingComplaints(true);
       try {
-        const res = await fetch('/api/complaints');
+        const res = await authenticatedFetch('/api/complaints');
         if (res.ok) {
           const allComplaints: Complaint[] = await res.json();
           const matched = allComplaints.filter(
@@ -93,18 +93,21 @@ export const ClusterDetailModal: React.FC<Props> = ({
 
   const handleTriggerGeminiAnalysis = async () => {
     setIsAnalyzingGemini(true);
+    setActionError('');
     try {
-      const res = await fetch('/api/analyze-root-cause', {
+      const res = await authenticatedFetch('/api/analyze-root-cause', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ clusterId: cluster.id }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        onClusterUpdated(data.cluster);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Root-cause analysis is unavailable.');
       }
+      onClusterUpdated(data.cluster);
     } catch (err) {
       console.error('Root cause analysis error:', err);
+      setActionError(err instanceof Error ? err.message : 'Root-cause analysis is unavailable.');
     } finally {
       setIsAnalyzingGemini(false);
     }
@@ -112,51 +115,53 @@ export const ClusterDetailModal: React.FC<Props> = ({
 
   const handleSaveRepair = async (e: React.FormEvent) => {
     e.preventDefault();
+    setActionError('');
     try {
-      const res = await fetch(`/api/clusters/${cluster.id}/repair`, {
+      const res = await authenticatedFetch(`/api/clusters/${cluster.id}/repair`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          officerName: repairOfficer,
-          officerDesignation: 'Assistant Executive Engineer',
           contractorAgency: repairContractor,
           workType: repairWorkType,
           description: repairDesc,
-          estimatedCostINR: repairCost,
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        onClusterUpdated(data.cluster);
-        setShowLogRepairModal(false);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Repair could not be recorded.');
       }
+      onClusterUpdated(data.cluster);
+      setShowLogRepairModal(false);
     } catch (err) {
       console.error('Error logging repair:', err);
+      setActionError(err instanceof Error ? err.message : 'Repair could not be recorded.');
     }
   };
 
   const handleSaveInspection = async (e: React.FormEvent) => {
     e.preventDefault();
+    setActionError('');
     try {
-      const res = await fetch(`/api/clusters/${cluster.id}/inspection`, {
+      const res = await authenticatedFetch(`/api/clusters/${cluster.id}/inspection`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          inspectorName: inspectOfficer,
-          inspectorDesignation: 'Executive Engineer (SWD QC)',
           inspectionFindings: inspectFindings,
-          waterFlowClearanceObserved: true,
+          waterFlowClearanceObserved: inspectWaterFlow,
           siltLevelCM: inspectSilt,
           approvalStatus: inspectApproval,
+          afterPhotoUrl: '',
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        onClusterUpdated(data.cluster);
-        setShowLogInspectionModal(false);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Inspection could not be recorded.');
       }
+      onClusterUpdated(data.cluster);
+      setShowLogInspectionModal(false);
     } catch (err) {
       console.error('Error recording inspection:', err);
+      setActionError(err instanceof Error ? err.message : 'Inspection could not be recorded.');
     }
   };
 
@@ -286,6 +291,12 @@ export const ClusterDetailModal: React.FC<Props> = ({
 
         {/* Tab Content */}
         <div className="flex-1 p-5 overflow-y-auto space-y-5 bg-[#F6F8FC]/50 text-xs">
+          {actionError && (
+            <div role="alert" className="p-3 rounded-lg border border-rose-200 bg-rose-50 text-rose-800">
+              {actionError}
+            </div>
+          )}
+
           {/* TAB 0: RECURRENCE FINGERPRINT */}
           {activeTab === 'fingerprint' && (
             <div className="space-y-4">
@@ -845,7 +856,7 @@ export const ClusterDetailModal: React.FC<Props> = ({
             <h3 className="text-sm font-bold text-gray-900">Log Physical Intervention Work</h3>
             <form onSubmit={handleSaveRepair} className="space-y-3 text-xs">
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Work Description</label>
+                <label className="block text-gray-700 font-semibold mb-1">Intervention Work Type</label>
                 <input
                   type="text"
                   value={repairWorkType}
@@ -871,6 +882,7 @@ export const ClusterDetailModal: React.FC<Props> = ({
                   value={repairDesc}
                   onChange={(e) => setRepairDesc(e.target.value)}
                   className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900"
+                  required
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
@@ -899,22 +911,27 @@ export const ClusterDetailModal: React.FC<Props> = ({
           <div className="bg-white rounded-xl border border-gray-200 p-5 max-w-md w-full space-y-4 shadow-2xl">
             <h3 className="text-sm font-bold text-gray-900">Record Field Inspection & Sign-off</h3>
             <form onSubmit={handleSaveInspection} className="space-y-3 text-xs">
+              <p className="text-gray-600">
+                The verified Firebase account UID is recorded as the inspector.
+              </p>
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Inspector Name</label>
+                <label className="block text-gray-700 font-semibold mb-1">Silt Level (CM)</label>
                 <input
-                  type="text"
-                  value={inspectOfficer}
-                  onChange={(e) => setInspectOfficer(e.target.value)}
+                  type="number"
+                  min="0"
+                  max="100"
+                  value={inspectSilt}
+                  onChange={(e) => setInspectSilt(e.target.value === '' ? '' : Number(e.target.value))}
                   className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900"
                   required
                 />
               </div>
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Silt Level (CM)</label>
-                <input
-                  type="number"
-                  value={inspectSilt}
-                  onChange={(e) => setInspectSilt(Number(e.target.value))}
+                <label className="block text-gray-700 font-semibold mb-1">Inspection Findings</label>
+                <textarea
+                  rows={3}
+                  value={inspectFindings}
+                  onChange={(e) => setInspectFindings(e.target.value)}
                   className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900"
                   required
                 />
@@ -923,13 +940,27 @@ export const ClusterDetailModal: React.FC<Props> = ({
                 <label className="block text-gray-700 font-semibold mb-1">Approval Status</label>
                 <select
                   value={inspectApproval}
-                  onChange={(e) => setInspectApproval(e.target.value as any)}
+                  onChange={(e) => setInspectApproval(
+                    e.target.value === 'approved_verified' || e.target.value === 'rejected_rework_needed'
+                      ? e.target.value
+                      : ''
+                  )}
                   className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900"
+                  required
                 >
+                  <option value="" disabled>Select an outcome</option>
                   <option value="approved_verified">Approved & Verified</option>
                   <option value="rejected_rework_needed">Rejected - Rework Needed</option>
                 </select>
               </div>
+              <label className="flex items-center gap-2 text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={inspectWaterFlow}
+                  onChange={(e) => setInspectWaterFlow(e.target.checked)}
+                />
+                I physically observed unobstructed water flow.
+              </label>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"

@@ -14,7 +14,7 @@ import {
 import { ComplaintCategory, ComplaintSeverity } from '../types';
 import { Language, translations } from '../i18n';
 import { CHENNAI_ZONES } from '../data/mockData';
-import { saveComplaintToFirestore } from '../firebase';
+import { authenticatedFetch, saveComplaintToFirestore } from '../firebase';
 
 interface Props {
   onSubmitSuccess: () => void;
@@ -31,19 +31,20 @@ export const ComplaintFormView: React.FC<Props> = ({
   const [description, setDescription] = useState('');
   const [englishTranslation, setEnglishTranslation] = useState('');
   const [title, setTitle] = useState('');
-  const [area, setArea] = useState('Velachery 100 Feet Road');
-  const [zone, setZone] = useState('Zone 13 - Adyar');
-  const [ward, setWard] = useState<number>(178);
-  const [landmark, setLandmark] = useState('Opposite Phoenix Marketcity Mall');
-  const [latitude, setLatitude] = useState<number>(12.9915);
-  const [longitude, setLongitude] = useState<number>(80.2185);
-  const [severity, setSeverity] = useState<ComplaintSeverity>('high');
-  const [citizenName, setCitizenName] = useState('Deepak R');
-  const [citizenPhone, setCitizenPhone] = useState('+91 98400 12345');
-  const [photoUrl, setPhotoUrl] = useState('https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=800&auto=format&fit=crop&q=80');
+  const [area, setArea] = useState('');
+  const [zone, setZone] = useState('');
+  const [ward, setWard] = useState<number | ''>('');
+  const [landmark, setLandmark] = useState('');
+  const [latitude, setLatitude] = useState<number | ''>('');
+  const [longitude, setLongitude] = useState<number | ''>('');
+  const [severity, setSeverity] = useState<ComplaintSeverity | ''>('');
+  const [citizenName, setCitizenName] = useState('');
+  const [citizenPhone, setCitizenPhone] = useState('');
+  const [photoUrl, setPhotoUrl] = useState('');
 
   const [isTranslating, setIsTranslating] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState('');
   const [submissionResult, setSubmissionResult] = useState<{
     success: boolean;
     isRecurrent?: boolean;
@@ -104,13 +105,17 @@ export const ComplaintFormView: React.FC<Props> = ({
   const handleTranslateTanglish = async () => {
     if (!description.trim()) return;
     setIsTranslating(true);
+    setFormError('');
     try {
-      const res = await fetch('/api/translate-tanglish', {
+      const res = await authenticatedFetch('/api/translate-tanglish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: description }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Translation service is unavailable.');
+      }
       if (data.englishTranslation) {
         setEnglishTranslation(data.englishTranslation);
       }
@@ -125,6 +130,7 @@ export const ComplaintFormView: React.FC<Props> = ({
       }
     } catch (err) {
       console.error('Translation error:', err);
+      setFormError(err instanceof Error ? err.message : 'Translation service is unavailable.');
     } finally {
       setIsTranslating(false);
     }
@@ -135,16 +141,16 @@ export const ComplaintFormView: React.FC<Props> = ({
     if (!description || !area) return;
 
     setIsSubmitting(true);
+    setFormError('');
     try {
-      const res = await fetch('/api/complaints', {
+      const res = await authenticatedFetch('/api/complaints', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           category,
           title: title || `${area} - ${category}`,
           description,
-          englishTranslation: englishTranslation || description,
-          originalLanguage: description.match(/[\u0B80-\u0BFF]/) ? 'ta' : 'tanglish',
+          englishTranslation: englishTranslation || undefined,
           area,
           zone,
           ward,
@@ -159,22 +165,24 @@ export const ComplaintFormView: React.FC<Props> = ({
       });
 
       const data = await res.json();
-      if (res.ok) {
-        if (data.complaint) {
-          saveComplaintToFirestore(data.complaint);
-        }
-        setSubmissionResult({
-          success: true,
-          isRecurrent: data.isRecurrent,
-          clusterId: data.cluster?.id,
-          isPostRepairRelapse: data.isPostRepairRelapse,
-        });
-        setTimeout(() => {
-          onSubmitSuccess();
-        }, 2200);
+      if (!res.ok) {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Complaint could not be submitted.');
       }
+      if (data.complaint) {
+        saveComplaintToFirestore(data.complaint);
+      }
+      setSubmissionResult({
+        success: true,
+        isRecurrent: data.isRecurrent,
+        clusterId: data.cluster?.id,
+        isPostRepairRelapse: data.isPostRepairRelapse,
+      });
+      setTimeout(() => {
+        onSubmitSuccess();
+      }, 2200);
     } catch (err) {
       console.error('Submit complaint error:', err);
+      setFormError(err instanceof Error ? err.message : 'Complaint could not be submitted.');
     } finally {
       setIsSubmitting(false);
     }
@@ -244,6 +252,13 @@ export const ComplaintFormView: React.FC<Props> = ({
         </div>
       )}
 
+      {formError && (
+        <div role="alert" className="flex items-start gap-2 p-3 rounded-xl border border-rose-500/50 bg-rose-950/40 text-rose-200 text-xs">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{formError}</span>
+        </div>
+      )}
+
       {/* Form */}
       <form onSubmit={handleSubmit} className="bg-slate-800/40 p-5 md:p-6 rounded-2xl border border-slate-700/60 space-y-5">
         {/* Category & Severity */}
@@ -274,7 +289,9 @@ export const ComplaintFormView: React.FC<Props> = ({
               value={severity}
               onChange={(e) => setSeverity(e.target.value as ComplaintSeverity)}
               className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+              required
             >
+              <option value="" disabled>Select severity</option>
               <option value="low">Low (Minor puddle / slow drain)</option>
               <option value="medium">Medium (Ankle deep / pedestrian hindrance)</option>
               <option value="high">High (Knee deep / vehicles stranded)</option>
@@ -319,9 +336,10 @@ export const ComplaintFormView: React.FC<Props> = ({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 leading-relaxed"
+            required
           />
           <p className="text-[11px] text-slate-400">
-            Tip: You can describe in colloquial Tanglish; Gemini will extract location, category, and create an English synthesis.
+            Tip: You can describe in colloquial Tanglish. Use the AI button for translation and suggested triage; verify suggestions before submitting.
           </p>
         </div>
 
@@ -330,7 +348,7 @@ export const ComplaintFormView: React.FC<Props> = ({
           <div className="p-3 rounded-xl bg-violet-950/30 border border-violet-800/40 text-xs space-y-1 text-slate-300">
             <div className="flex items-center gap-1.5 text-violet-400 font-bold text-[11px] uppercase tracking-wider">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Gemini English Translation & Normalized Record:</span>
+              <span>English Translation:</span>
             </div>
             <p className="text-slate-200 italic">{englishTranslation}</p>
           </div>
@@ -347,6 +365,7 @@ export const ComplaintFormView: React.FC<Props> = ({
               value={area}
               onChange={(e) => setArea(e.target.value)}
               className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+              required
             />
           </div>
 
@@ -370,7 +389,9 @@ export const ComplaintFormView: React.FC<Props> = ({
               value={zone}
               onChange={(e) => setZone(e.target.value)}
               className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+              required
             >
+              <option value="" disabled>Select a zone</option>
               {CHENNAI_ZONES.map((z) => (
                 <option key={z.id} value={z.name}>
                   {z.name}
@@ -386,8 +407,11 @@ export const ComplaintFormView: React.FC<Props> = ({
             <input
               type="number"
               value={ward}
-              onChange={(e) => setWard(Number(e.target.value))}
+              onChange={(e) => setWard(e.target.value === '' ? '' : Number(e.target.value))}
+              min={1}
+              max={200}
               className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+              required
             />
           </div>
         </div>
@@ -400,8 +424,9 @@ export const ComplaintFormView: React.FC<Props> = ({
               type="number"
               step="any"
               value={latitude}
-              onChange={(e) => setLatitude(Number(e.target.value))}
+              onChange={(e) => setLatitude(e.target.value === '' ? '' : Number(e.target.value))}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none"
+              required
             />
           </div>
           <div className="space-y-1">
@@ -410,8 +435,9 @@ export const ComplaintFormView: React.FC<Props> = ({
               type="number"
               step="any"
               value={longitude}
-              onChange={(e) => setLongitude(Number(e.target.value))}
+              onChange={(e) => setLongitude(e.target.value === '' ? '' : Number(e.target.value))}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none"
+              required
             />
           </div>
         </div>

@@ -2,15 +2,14 @@
   "entities": {
     "user": {
       "title": "User Profile",
-      "description": "User profile with authentication and municipal role",
+      "description": "User profile with authenticated identity; authorization roles are Firebase Auth custom claims, not profile fields",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
         "email": { "type": "string", "format": "email" },
         "displayName": { "type": "string" },
         "photoURL": { "type": "string" },
-        "role": { "type": "string", "enum": ["citizen", "officer", "engineer"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "lastLoginAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email"]
     },
@@ -20,6 +19,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string" },
+        "citizenUid": { "type": "string" },
         "category": { "type": "string" },
         "title": { "type": "string" },
         "description": { "type": "string" },
@@ -36,7 +36,7 @@
         "photoUrl": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "category", "area", "latitude", "longitude"]
+      "required": ["id", "category", "area", "latitude", "longitude", "citizenUid"]
     },
     "cluster": {
       "title": "Recurrence Cluster",
@@ -59,14 +59,21 @@
       "required": ["id", "title", "area", "priorityScore"]
     }
   },
+  "authorization": {
+    "source": "Firebase Authentication custom claims",
+    "claim": "role",
+    "defaultRole": "citizen",
+    "roles": ["citizen", "officer", "engineer", "admin"],
+    "privilegedRoleProvisioning": "Trusted administrator-controlled process only"
+  },
   "firestore": {
     "/users/{userId}": {
       "schema": "user",
-      "description": "Stores user profiles with authentication roles"
+      "description": "Stores self-managed profile fields; roles are not stored here"
     },
     "/complaints/{complaintId}": {
       "schema": "complaint",
-      "description": "Public and citizen filed municipal complaints"
+      "description": "Citizen-owned complaints accessible to their reporter and authorized officials"
     },
     "/clusters/{clusterId}": {
       "schema": "cluster",

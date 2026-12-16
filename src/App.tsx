@@ -24,8 +24,7 @@ import {
   auth,
   signInWithGoogle,
   logoutUser,
-  seedInitialFirestoreData,
-  saveClusterToFirestore,
+  authenticatedFetch,
 } from './firebase';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 
@@ -45,6 +44,7 @@ export default function App() {
 
   // Firebase Auth user
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   // Listen for Firebase auth state changes
   useEffect(() => {
@@ -54,45 +54,67 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Fetch all state from server & seed Firestore
+  // Fetch server state after Firebase authentication is available.
   const fetchData = async () => {
+    const requestUser = auth.currentUser;
+    if (!requestUser) return;
+
     try {
       const [resStats, resClusters, resComplaints] = await Promise.all([
-        fetch('/api/stats'),
-        fetch('/api/clusters'),
-        fetch('/api/complaints'),
+        authenticatedFetch('/api/stats'),
+        authenticatedFetch('/api/clusters'),
+        authenticatedFetch('/api/complaints'),
       ]);
 
-      if (resStats.ok) {
-        const statsData = await resStats.json();
-        setStats(statsData);
-      }
-      if (resClusters.ok) {
-        const clustersData = await resClusters.json();
-        setClusters(clustersData);
-      }
-      if (resComplaints.ok) {
-        const complaintsData = await resComplaints.json();
-        setComplaints(complaintsData);
-      }
+      const [statsData, clustersData, complaintsData] = await Promise.all([
+        resStats.ok ? resStats.json() : null,
+        resClusters.ok ? resClusters.json() : null,
+        resComplaints.ok ? resComplaints.json() : null,
+      ]);
 
-      // Seed initial data to Firestore
-      seedInitialFirestoreData(INITIAL_COMPLAINTS, INITIAL_CLUSTERS);
+      if (auth.currentUser?.uid !== requestUser.uid) return;
+
+      if (statsData) setStats(statsData);
+      if (clustersData) setClusters(clustersData);
+      if (complaintsData) setComplaints(complaintsData);
     } catch (err) {
       console.warn('Backend fetch error, using local mock state:', err);
     }
   };
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    let active = true;
+    if (currentUser) {
+      currentUser.getIdTokenResult()
+        .then((tokenResult) => {
+          if (active) setIsAdmin(tokenResult.claims.role === 'admin');
+        })
+        .catch((error) => {
+          console.error('Unable to read authenticated role claims:', error);
+          if (active) setIsAdmin(false);
+        });
+      void fetchData();
+    } else {
+      setIsAdmin(false);
+      setClusters(INITIAL_CLUSTERS);
+      setComplaints(INITIAL_COMPLAINTS);
+      setStats(null);
+      setSelectedCluster(null);
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [currentUser]);
 
   const handleResetDemo = async () => {
     setIsResetting(true);
     try {
-      const res = await fetch('/api/reset-demo', { method: 'POST' });
+      const res = await authenticatedFetch('/api/reset-demo', { method: 'POST' });
       if (res.ok) {
         await fetchData();
+      } else {
+        console.error('Demo reset was denied or failed:', await res.text());
       }
     } catch (err) {
       console.error('Reset error:', err);
@@ -106,7 +128,6 @@ export default function App() {
     setClusters((prev) =>
       prev.map((c) => (c.id === updatedCluster.id ? updatedCluster : c))
     );
-    saveClusterToFirestore(updatedCluster);
     fetchData();
   };
 
@@ -150,6 +171,7 @@ export default function App() {
         onResetDemo={handleResetDemo}
         isResetting={isResetting}
         currentUser={currentUser}
+        isAdmin={isAdmin}
         onSignIn={signInWithGoogle}
         onSignOut={logoutUser}
         mobileOpen={mobileSidebarOpen}
