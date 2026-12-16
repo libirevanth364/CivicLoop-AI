@@ -517,7 +517,7 @@ export const ClusterDetailModal: React.FC<Props> = ({
                     </div>
                     <div className="text-right">
                       <span className="text-xs font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
-                        {cluster.aiAnalysis.confidenceScore}% Diagnostic Confidence
+                        {cluster.aiAnalysis.confidenceScore}% Model-reported confidence (not calibrated)
                       </span>
                     </div>
                   </div>

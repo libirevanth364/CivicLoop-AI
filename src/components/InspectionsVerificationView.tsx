@@ -40,10 +40,10 @@ export const InspectionsVerificationView: React.FC<Props> = ({
   const [activeFormTab, setActiveFormTab] = useState<'inspection' | 'repair'>('inspection');
 
   // Repair Form State
-  const [contractorAgency, setContractorAgency] = useState('Metro Rapid Desilting & Civil Infra Ltd');
-  const [workType, setWorkType] = useState('Stormwater Box Culvert Desilting & Invert Restoration');
-  const [repairDescription, setRepairDescription] = useState('Excavated and transported 12 cubic meters of silt from culvert barrel. Installed 50mm heavy trash grate at the junction.');
-  const [estimatedCostINR, setEstimatedCostINR] = useState(145000);
+  const [contractorAgency, setContractorAgency] = useState('');
+  const [workType, setWorkType] = useState('');
+  const [repairDescription, setRepairDescription] = useState('');
+  const [estimatedCostINR, setEstimatedCostINR] = useState<number | ''>('');
   const [isSubmittingRepair, setIsSubmittingRepair] = useState(false);
 
   // Inspection Form State
@@ -77,7 +77,7 @@ export const InspectionsVerificationView: React.FC<Props> = ({
           contractorAgency,
           workType,
           description: repairDescription,
-          estimatedCostINR,
+          estimatedCostINR: estimatedCostINR === '' ? undefined : estimatedCostINR,
         }),
       });
 
@@ -366,13 +366,13 @@ export const InspectionsVerificationView: React.FC<Props> = ({
 
                 <div>
                   <label className="block text-gray-700 font-semibold mb-1">
-                    Estimated Cost (INR ₹)
+                    Estimated Cost (INR ₹, optional)
                   </label>
                   <input
                     type="number"
                     value={estimatedCostINR}
-                    onChange={(e) => setEstimatedCostINR(Number(e.target.value))}
-                    required
+                    min={0}
+                    onChange={(e) => setEstimatedCostINR(e.target.value === '' ? '' : Number(e.target.value))}
                     className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
                   />
                 </div>

@@ -12,8 +12,36 @@ import {
   doc,
   setDoc,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import firebaseAppletConfig from '../firebase-applet-config.json';
 import { Complaint } from './types';
+
+const firebaseConfig = {
+  ...firebaseAppletConfig,
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || firebaseAppletConfig.apiKey,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || firebaseAppletConfig.authDomain,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || firebaseAppletConfig.appId,
+  messagingSenderId:
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseAppletConfig.messagingSenderId,
+  storageBucket:
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || firebaseAppletConfig.storageBucket,
+  measurementId:
+    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || firebaseAppletConfig.measurementId,
+  firestoreDatabaseId:
+    import.meta.env.VITE_FIRESTORE_DATABASE_ID || firebaseAppletConfig.firestoreDatabaseId,
+};
+
+function assertFirebaseConfigIsSet(): void {
+  const requiredValues = [
+    firebaseConfig.apiKey,
+    firebaseConfig.authDomain,
+    firebaseConfig.projectId,
+    firebaseConfig.appId,
+  ];
+  if (requiredValues.some((value) => !value || value.startsWith('YOUR_'))) {
+    throw new Error('Firebase web configuration is incomplete. Set the required VITE_FIREBASE_* build variables.');
+  }
+}
 
 // Initialize Firebase App
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
@@ -31,6 +59,7 @@ export const db = getFirestore(
 // Sign in with Google
 export async function signInWithGoogle(): Promise<FirebaseUser | null> {
   try {
+    assertFirebaseConfigIsSet();
     const result = await signInWithPopup(auth, googleProvider);
     const user = result.user;
 

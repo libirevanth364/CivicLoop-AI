@@ -1,8 +1,10 @@
 import express, { Request, Response } from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { authenticate, requireRole } from './src/serverAuth';
 import { readJsonState, writeJsonState } from './src/jsonStateStore';
 import {
@@ -39,6 +41,23 @@ app.use((_req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
+});
+
+const aiRequestLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 8,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.authUser?.uid || ipKeyGenerator(req.ip || 'unknown'),
+  message: { error: 'AI request limit reached. Try again shortly.' },
+});
+const writeRequestLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.authUser?.uid || ipKeyGenerator(req.ip || 'unknown'),
+  message: { error: 'Request limit reached. Try again shortly.' },
 });
 
 // Local persistent state file
@@ -572,8 +591,20 @@ if (geminiApiKey) {
 // ----------------- API ROUTES -----------------
 
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({
-    status: 'ok',
+  let stateDirectoryWritable = true;
+  try {
+    fs.accessSync(path.dirname(DATA_FILE), fs.constants.W_OK);
+  } catch {
+    stateDirectoryWritable = false;
+  }
+  const firebaseProjectIdConfigured = Boolean(process.env.FIREBASE_PROJECT_ID);
+  const ready = stateDirectoryWritable && firebaseProjectIdConfigured;
+
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ok' : 'degraded',
+    persistence: 'local-json',
+    stateDirectoryWritable,
+    firebaseProjectIdConfigured,
     geminiConfigured: !!geminiApiKey,
   });
 });
@@ -739,6 +770,7 @@ app.get(
 app.post(
   '/api/complaints',
   authenticate,
+  writeRequestLimiter,
   requireRole('citizen', 'officer', 'engineer', 'admin'),
   async (req: Request, res: Response) => {
   try {
@@ -1158,6 +1190,7 @@ app.get(
 app.post(
   '/api/clusters/:id/repair',
   authenticate,
+  writeRequestLimiter,
   requireRole('officer', 'engineer', 'admin'),
   (req: Request, res: Response) => {
   const authenticatedUser = req.authUser;
@@ -1293,6 +1326,7 @@ app.post(
 app.post(
   '/api/clusters/:id/inspection',
   authenticate,
+  writeRequestLimiter,
   requireRole('engineer', 'admin'),
   (req: Request, res: Response) => {
   const authenticatedUser = req.authUser;
@@ -1463,6 +1497,7 @@ app.get(
 app.post(
   '/api/translate-tanglish',
   authenticate,
+  aiRequestLimiter,
   requireRole('citizen', 'officer', 'engineer', 'admin'),
   async (req: Request, res: Response) => {
   const { text } = req.body ?? {};
@@ -1530,6 +1565,7 @@ Return JSON with exactly these keys:
 app.post(
   '/api/analyze-root-cause',
   authenticate,
+  aiRequestLimiter,
   requireRole('officer', 'engineer', 'admin'),
   async (req: Request, res: Response) => {
   const { clusterId } = req.body;
@@ -1573,14 +1609,14 @@ MANDATORY RULES:
 1. Clearly label all causes as HYPOTHESES, not confirmed facts.
 2. Do not invent measurements, site observations, rainfall history, assets, or evidence not present in the supplied records. Mark unavailable evidence as unknown.
 3. Use regional terrain only as context, not as proof of a site-specific cause.
-3. Provide actionable engineering inspections that municipal field officers can conduct.
-4. Distinguish between temporary quick-fix mitigation and permanent hydraulic remedy.
+4. Provide actionable engineering inspections that municipal field officers can conduct.
+5. Distinguish between temporary quick-fix mitigation and permanent hydraulic remedy.
 
 Return ONLY a JSON response conforming strictly to:
 {
   "analyzedAt": "${new Date().toISOString()}",
   "modelUsed": "gemini-3.8-flash",
-  "confidenceScore": number (80-97),
+  "confidenceScore": number from 0 to 100 (model self-assessment only; not a calibrated probability),
   "summary": "Concise 2-3 sentence executive synthesis explaining why this spot chronically fails",
   "hypotheses": [
     {
@@ -1647,6 +1683,7 @@ Return ONLY a JSON response conforming strictly to:
 app.post(
   '/api/chat',
   authenticate,
+  aiRequestLimiter,
   requireRole('citizen', 'officer', 'engineer', 'admin'),
   async (req: Request, res: Response) => {
   const authenticatedUser = req.authUser;
@@ -1767,6 +1804,7 @@ Guide engineers on physical measurements (silt <= 10cm), two-gate resolution sig
 app.post(
   '/api/maps-grounding',
   authenticate,
+  aiRequestLimiter,
   requireRole('citizen', 'officer', 'engineer', 'admin'),
   async (req: Request, res: Response) => {
   const { query, latitude, longitude } = isRecord(req.body) ? req.body : {};
@@ -1819,11 +1857,14 @@ Query: ${JSON.stringify(query)}`;
       const sources: Array<{ title: string; uri: string; snippet?: string }> = [];
       groundingChunks.forEach((chunk: any) => {
         if (chunk.maps && typeof chunk.maps.uri === 'string') {
-          sources.push({
-            title: chunk.maps.title || 'Google Maps Location',
-            uri: chunk.maps.uri,
-            snippet: chunk.maps.placeAnswerSources?.reviewSnippets?.[0] || '',
-          });
+          const uri = new URL(chunk.maps.uri);
+          if (uri.protocol === 'https:') {
+            sources.push({
+              title: chunk.maps.title || 'Google Maps Location',
+              uri: uri.toString(),
+              snippet: chunk.maps.placeAnswerSources?.reviewSnippets?.[0] || '',
+            });
+          }
         }
       });
 

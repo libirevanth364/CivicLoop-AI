@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:api-auth": "tsx --test tests/serverAuth.test.ts",
+    "test:api-auth": "tsx --test tests/serverAuth.test.ts tests/jsonStateStore.test.ts",
     "test:firestore-rules": "firebase emulators:exec --project civicloop-rules-test --only firestore \"tsx --test tests/firestore.rules.test.ts\"",
     "test": "npm run test:api-auth && npm run test:firestore-rules"
   },
