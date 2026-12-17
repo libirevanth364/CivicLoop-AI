@@ -38,7 +38,7 @@ service cloud.firestore {
             'photoURL',
             'lastLoginAt'
           ])
-          && request.resource.data.uid == userId;
+          && request.resource.data.get('uid', '') == userId;
       }
 
       allow get: if hasRecognizedRole() && request.auth.uid == userId;
@@ -46,16 +46,11 @@ service cloud.firestore {
       allow create: if hasRecognizedRole()
         && request.auth.uid == userId
         && profileFieldsAreSafe();
-      allow update: if hasRecognizedRole()
+      allow update: if profileFieldsAreSafe()
+        && request.auth != null
         && request.auth.uid == userId
-        && profileFieldsAreSafe()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'email',
-          'displayName',
-          'photoURL',
-          'lastLoginAt',
-          'role'
-        ]);
+        && hasRecognizedRole()
+        && resource.data.get('uid', '') == userId;
       allow delete: if false;
     }
 

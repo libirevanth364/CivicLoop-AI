@@ -37,11 +37,6 @@ beforeEach(async () => {
   await environment.clearFirestore();
   await environment.withSecurityRulesDisabled(async (context) => {
     const database = context.firestore();
-    await setDoc(doc(database, 'users', 'citizen-1'), {
-      uid: 'citizen-1',
-      email: 'citizen@example.test',
-      role: 'citizen',
-    });
     await setDoc(doc(database, 'complaints', 'owned-complaint'), {
       id: 'owned-complaint',
       citizenUid: 'citizen-1',
@@ -80,16 +75,17 @@ test('denies unauthenticated and unlisted document access', async () => {
 test('defaults unclaimed users to citizen and prevents self-assigned privileges', async () => {
   const database = environment.authenticatedContext('citizen-1').firestore();
   const profile = doc(database, 'users', 'citizen-1');
+  await assertFails(setDoc(profile, {
+    uid: 'citizen-1',
+    role: 'admin',
+  }));
   await assertSucceeds(setDoc(profile, {
     uid: 'citizen-1',
     email: 'citizen@example.test',
     displayName: 'Citizen',
   }));
   assert.equal((await getDoc(profile)).data()?.role, undefined);
-  await assertFails(setDoc(doc(database, 'users', 'citizen-1'), {
-    uid: 'citizen-1',
-    role: 'admin',
-  }));
+  await assertSucceeds(updateDoc(profile, { displayName: 'Updated Citizen' }));
   await assertFails(updateDoc(profile, { role: 'admin' }));
 
   const ownComplaint = doc(database, 'complaints', 'citizen-report');

@@ -1,0 +1,36 @@
+{
+  "complaints": [
+    {
+      "id": "duplicate-id",
+      "category": "Potholes & Road Damage",
+      "title": "Test",
+      "description": "Sanitized fixture.",
+      "originalLanguage": "en",
+      "area": "Test area",
+      "zone": "Test zone",
+      "ward": 1,
+      "latitude": 13,
+      "longitude": 80,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "severity": "low",
+      "status": "reported",
+      "clusterId": "missing-cluster"
+    },
+    {
+      "id": "duplicate-id",
+      "category": "Potholes & Road Damage",
+      "title": "Duplicate test id",
+      "description": "Sanitized fixture.",
+      "originalLanguage": "en",
+      "area": "Test area",
+      "zone": "Test zone",
+      "ward": 1,
+      "latitude": 13,
+      "longitude": 80,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "severity": "low",
+      "status": "reported"
+    }
+  ],
+  "clusters": []
+}
