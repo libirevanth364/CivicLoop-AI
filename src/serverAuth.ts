@@ -2,6 +2,7 @@ import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import type { Auth } from 'firebase-admin/auth';
 import { NextFunction, Request, RequestHandler, Response } from 'express';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export type UserRole = 'citizen' | 'officer' | 'engineer' | 'admin';
 
@@ -98,6 +99,20 @@ export function createAuthMiddleware(verifyToken: TokenVerifier): RequestHandler
       console.error('Firebase ID token verification is unavailable.', error);
       return res.status(503).json({ error: 'Authentication service unavailable.' });
     }
+  };
+}
+
+export function createIntegrationTestTokenVerifier(secret:string):TokenVerifier {
+  return async (token) => {
+    const [payload,signature,...extra]=token.split('.');
+    if(!payload||!signature||extra.length) throw new Error('Malformed integration test token.');
+    const expected=createHmac('sha256',secret).update(payload).digest();
+    let supplied:Buffer;
+    try { supplied=Buffer.from(signature,'base64url'); } catch { throw new Error('Malformed integration test signature.'); }
+    if(supplied.length!==expected.length||!timingSafeEqual(supplied,expected)) throw new Error('Invalid integration test signature.');
+    const claims=JSON.parse(Buffer.from(payload,'base64url').toString('utf8')) as {uid?:unknown;role?:unknown;expiresAt?:unknown};
+    if(typeof claims.uid!=='string'||!claims.uid||typeof claims.expiresAt!=='number'||claims.expiresAt<=Date.now()) throw new Error('Expired or incomplete integration test token.');
+    return {uid:claims.uid,role:claims.role};
   };
 }
 

@@ -11,9 +11,15 @@ export function getPool(): pg.Pool {
     throw new Error('DATABASE_URL is required for PostgreSQL operations.');
   }
 
+  const configuredMax = process.env.PG_POOL_MAX?.trim();
+  const max = configuredMax ? Number(configuredMax) : 10;
+  if (!Number.isInteger(max) || max < 1 || max > 100) {
+    throw new Error('PG_POOL_MAX must be an integer between 1 and 100.');
+  }
+
   pool = new Pool({
     connectionString,
-    max: Number(process.env.PG_POOL_MAX || 10),
+    max,
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
     statement_timeout: 15000,

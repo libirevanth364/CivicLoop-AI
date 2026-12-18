@@ -38,7 +38,8 @@ service cloud.firestore {
             'photoURL',
             'lastLoginAt'
           ])
-          && request.resource.data.get('uid', '') == userId;
+          && request.resource.data.keys().hasAll(['uid'])
+          && request.resource.data.uid == userId;
       }
 
       allow get: if hasRecognizedRole() && request.auth.uid == userId;
@@ -50,7 +51,8 @@ service cloud.firestore {
         && request.auth != null
         && request.auth.uid == userId
         && hasRecognizedRole()
-        && resource.data.get('uid', '') == userId;
+        && resource.data.keys().hasAll(['uid'])
+        && resource.data.uid == userId;
       allow delete: if false;
     }
 

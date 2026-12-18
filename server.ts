@@ -2,11 +2,14 @@ import express, { Request, Response } from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
-import { authenticate, requireRole } from './src/serverAuth';
+import { authenticate as firebaseAuthenticate, createAuthMiddleware, createIntegrationTestTokenVerifier, requireRole } from './src/serverAuth';
 import { readJsonState, writeJsonState } from './src/jsonStateStore';
+import { closePool, getPool } from './src/db/pool';
+import { ClusterWorkflowConflictError, ComplaintRepository } from './src/db/complaintRepository';
 import {
   Complaint,
   ComplaintCategory,
@@ -33,6 +36,15 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 const configuredStateFile = process.env.CIVICLOOP_STATE_FILE?.trim();
+const persistenceMode = process.env.CIVICLOOP_STORAGE?.trim() || 'json';
+const integrationTestSecret=process.env.NODE_ENV==='test'?process.env.CIVICLOOP_TEST_AUTH_SECRET:undefined;
+const authenticate=integrationTestSecret?createAuthMiddleware(createIntegrationTestTokenVerifier(integrationTestSecret)):firebaseAuthenticate;
+if (persistenceMode !== 'json' && persistenceMode !== 'postgres') {
+  throw new Error('CIVICLOOP_STORAGE must be either json or postgres.');
+}
+if (persistenceMode === 'postgres' && !process.env.DATABASE_URL?.trim()) {
+  throw new Error('DATABASE_URL is required when CIVICLOOP_STORAGE=postgres.');
+}
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
@@ -69,10 +81,15 @@ const DATA_FILE = configuredStateFile
   : path.join(__dirname, '.civicloop_state.json');
 
 let complaints: Complaint[] = [];
+let legacyComplaints: Complaint[] = [];
 let clusters: RecurrenceCluster[] = [];
+let legacyClusters: RecurrenceCluster[] = [];
 let inspectionTasks: InspectionTask[] = [];
 let notifications: CivicNotification[] = [];
 let auditLogs: AuditLogEntry[] = [];
+let legacyInspectionTasks: InspectionTask[] = [];
+let legacyNotifications: CivicNotification[] = [];
+let legacyAuditLogs: AuditLogEntry[] = [];
 
 // Chennai Landmark Geocoding Knowledge Base
 const CHENNAI_LANDMARKS: Record<string, { lat: number; lng: number; zone: string; ward: number }> = {
@@ -464,16 +481,16 @@ function generateInspectionTaskForCluster(
 }
 
 // Notification Creator
-function addNotification(
+function createNotification(
   type: CivicNotification['type'],
   title: string,
   message: string,
   severity: CivicNotification['severity'],
   clusterId?: string,
   complaintId?: string
-) {
-  const notification: CivicNotification = {
-    id: `NOTIF-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+): CivicNotification {
+  return {
+    id: `NOTIF-${randomUUID()}`,
     type,
     title,
     message,
@@ -483,8 +500,20 @@ function addNotification(
     read: false,
     severity,
   };
+}
+
+function addNotification(
+  type: CivicNotification['type'],
+  title: string,
+  message: string,
+  severity: CivicNotification['severity'],
+  clusterId?: string,
+  complaintId?: string
+): CivicNotification {
+  const notification = createNotification(type,title,message,severity,clusterId,complaintId);
   notifications.unshift(notification);
   if (notifications.length > 50) notifications.pop();
+  return notification;
 }
 
 // Audit Logger
@@ -510,25 +539,42 @@ function addAuditLog(
 
 // Save & Load State
 function saveState() {
-  writeJsonState(DATA_FILE, { complaints, clusters, inspectionTasks, notifications, auditLogs });
+  writeJsonState(DATA_FILE, {
+    complaints: persistenceMode === 'postgres' ? legacyComplaints : complaints,
+    clusters: persistenceMode === 'postgres' ? legacyClusters : clusters,
+    inspectionTasks: persistenceMode === 'postgres' ? legacyInspectionTasks : inspectionTasks,
+    notifications: persistenceMode === 'postgres' ? legacyNotifications : notifications,
+    auditLogs: persistenceMode === 'postgres' ? legacyAuditLogs : auditLogs,
+  });
 }
 
 function loadInitialState() {
   const saved = readJsonState(DATA_FILE, isPersistedCivicState);
   if (saved) {
-    complaints = saved.complaints;
+    legacyComplaints = saved.complaints;
+    complaints = persistenceMode === 'postgres' ? [] : saved.complaints;
     clusters = saved.clusters;
+    legacyClusters = JSON.parse(JSON.stringify(saved.clusters));
     inspectionTasks = saved.inspectionTasks || [];
     notifications = saved.notifications || [];
     auditLogs = saved.auditLogs || [];
+    legacyInspectionTasks = structuredClone(inspectionTasks);
+    legacyNotifications = structuredClone(notifications);
+    legacyAuditLogs = structuredClone(auditLogs);
     return;
   }
 
-  complaints = JSON.parse(JSON.stringify(INITIAL_COMPLAINTS));
+  legacyComplaints = JSON.parse(JSON.stringify(INITIAL_COMPLAINTS));
+  complaints = persistenceMode === 'postgres' ? [] : JSON.parse(JSON.stringify(INITIAL_COMPLAINTS));
   clusters = JSON.parse(JSON.stringify(INITIAL_CLUSTERS));
+  legacyClusters = JSON.parse(JSON.stringify(clusters));
+  legacyInspectionTasks = [];
+  legacyNotifications = [];
+  legacyAuditLogs = [];
 
   if (process.env.NODE_ENV === 'production') {
     complaints = [];
+    legacyComplaints = [];
     clusters = [];
     inspectionTasks = [];
     notifications = [];
@@ -585,12 +631,13 @@ loadInitialState();
 const geminiApiKey = process.env.GEMINI_API_KEY;
 let ai: GoogleGenAI | null = null;
 if (geminiApiKey) {
-  ai = new GoogleGenAI({ apiKey: geminiApiKey });
+  const testBaseUrl=process.env.NODE_ENV==='test'?process.env.CIVICLOOP_TEST_GEMINI_BASE_URL:undefined;
+  ai = new GoogleGenAI({ apiKey: geminiApiKey,...(testBaseUrl?{httpOptions:{baseUrl:testBaseUrl}}:{}) });
 }
 
 // ----------------- API ROUTES -----------------
 
-app.get('/api/health', (_req: Request, res: Response) => {
+app.get('/api/health', async (_req: Request, res: Response) => {
   let stateDirectoryWritable = true;
   try {
     fs.accessSync(path.dirname(DATA_FILE), fs.constants.W_OK);
@@ -598,13 +645,24 @@ app.get('/api/health', (_req: Request, res: Response) => {
     stateDirectoryWritable = false;
   }
   const firebaseProjectIdConfigured = Boolean(process.env.FIREBASE_PROJECT_ID);
-  const ready = stateDirectoryWritable && firebaseProjectIdConfigured;
+  let databaseConnected = persistenceMode !== 'postgres';
+  if (persistenceMode === 'postgres') {
+    try {
+      await new ComplaintRepository(getPool()).count();
+      databaseConnected = true;
+    } catch {
+      databaseConnected = false;
+    }
+  }
+  const ready = (persistenceMode === 'postgres' || stateDirectoryWritable) && firebaseProjectIdConfigured && databaseConnected;
 
   res.status(ready ? 200 : 503).json({
     status: ready ? 'ok' : 'degraded',
-    persistence: 'local-json',
+    persistence: persistenceMode === 'postgres' ? 'postgres-operational-with-json-snapshot' : 'local-json',
+    storageMode: persistenceMode,
     stateDirectoryWritable,
     firebaseProjectIdConfigured,
+    databaseConnected,
     geminiConfigured: !!geminiApiKey,
   });
 });
@@ -626,28 +684,33 @@ app.get(
   '/api/stats',
   authenticate,
   requireRole('officer', 'engineer', 'admin'),
-  (_req: Request, res: Response) => {
-  const totalComplaints = complaints.length;
-  const unresolvedCases = complaints.filter(
+  async (req: Request, res: Response) => {
+  let statsComplaints=complaints, statsClusters=clusters, statsTasks=inspectionTasks;
+  if(persistenceMode==='postgres') {
+    try { const repository=new ComplaintRepository(getPool()); [statsComplaints,statsClusters,statsTasks]=await Promise.all([repository.listAll(),repository.listClusters(),repository.listInspectionTasks()]); }
+    catch(error) { console.error('PostgreSQL statistics query failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Statistics service is temporarily unavailable.'}); }
+  }
+  const totalComplaints = statsComplaints.length;
+  const unresolvedCases = statsComplaints.filter(
     (c) => c.status !== 'verified_resolved'
   ).length;
-  const recurringIncidents = clusters.filter(
+  const recurringIncidents = statsClusters.filter(
     (cl) => cl.recurrenceCount > 1
   ).length;
-  const verifiedRepairs = clusters.reduce(
+  const verifiedRepairs = statsClusters.reduce(
     (acc, cl) =>
       acc + cl.inspections.filter((i) => i.approvalStatus === 'approved_verified').length,
     0
   );
-  const postRepairRelapses = clusters.filter(
+  const postRepairRelapses = statsClusters.filter(
     (cl) => cl.status === 'post_repair_relapse' || cl.isPostRepairRecurrence
   ).length;
 
   const recurrenceRatePct =
     totalComplaints > 0
       ? Math.round(
-          (complaints.filter((c) => {
-            const cl = clusters.find((cluster) => cluster.id === c.clusterId);
+          (statsComplaints.filter((c) => {
+            const cl = statsClusters.find((cluster) => cluster.id === c.clusterId);
             return (cl?.recurrenceCount || 1) > 1;
           }).length /
             totalComplaints) *
@@ -657,7 +720,7 @@ app.get(
 
   // Real calculation of resolution durations in days
   const resolvedDurations: number[] = [];
-  clusters.forEach((cl) => {
+  statsClusters.forEach((cl) => {
     if (cl.status === 'verified_resolved' && cl.firstReportedAt && cl.inspections.length > 0) {
       const start = new Date(cl.firstReportedAt).getTime();
       const end = new Date(cl.inspections[cl.inspections.length - 1].verifiedAt || cl.lastReportedAt).getTime();
@@ -680,23 +743,28 @@ app.get(
   }
 
   // Repair effectiveness percentage
-  const totalRepairsLogged = clusters.reduce((acc, c) => acc + c.repairs.length, 0);
+  const totalRepairsLogged = statsClusters.reduce((acc, c) => acc + c.repairs.length, 0);
   const repairEffectivenessPct =
     totalRepairsLogged > 0
       ? Math.round(((totalRepairsLogged - postRepairRelapses) / totalRepairsLogged) * 100)
       : 80;
 
   // Inspection backlog
-  const inspectionBacklog = clusters.filter(
+  const inspectionBacklog = statsClusters.filter(
     (c) => c.status === 'work_completed_pending_inspection' || (c.repairs.length > 0 && c.inspections.length === 0)
   ).length;
 
-  const activeInspectionTasksCount = inspectionTasks.filter((t) => t.status === 'pending').length;
-  const totalUnreadNotificationsCount = notifications.filter((n) => !n.read).length;
+  const activeInspectionTasksCount = statsTasks.filter((t) => t.status === 'pending').length;
+  let statsNotifications=notifications;
+  if(persistenceMode==='postgres') {
+    try { statsNotifications=await new ComplaintRepository(getPool()).listNotifications(req.authUser!.uid); }
+    catch(error) { console.error('PostgreSQL notification count failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Statistics service is temporarily unavailable.'}); }
+  }
+  const totalUnreadNotificationsCount = statsNotifications.filter((n) => !n.read).length;
 
   // Zone counts dynamically calculated
   const zoneMap: Record<string, number> = {};
-  complaints.forEach((c) => {
+  statsComplaints.forEach((c) => {
     zoneMap[c.zone] = (zoneMap[c.zone] || 0) + 1;
   });
   const topVulnerableZones = Object.entries(zoneMap)
@@ -726,10 +794,23 @@ app.get(
   '/api/complaints',
   authenticate,
   requireRole('citizen', 'officer', 'engineer', 'admin'),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
   const authenticatedUser = req.authUser;
   if (!authenticatedUser) {
     return res.status(401).json({ error: 'Authentication required.' });
+  }
+  if (persistenceMode === 'postgres') {
+    try {
+      const repository = new ComplaintRepository(getPool());
+      const visibleComplaints = authenticatedUser.role === 'citizen'
+        ? await repository.listForCitizen(authenticatedUser.uid)
+        : await repository.listAll();
+      res.json(visibleComplaints);
+    } catch (error) {
+      console.error('PostgreSQL complaint query failed.', error instanceof Error ? error.message : 'Unknown error');
+      res.status(503).json({ error: 'Complaint service is temporarily unavailable.' });
+    }
+    return;
   }
   const visibleComplaints = authenticatedUser.role === 'citizen'
     ? complaints.filter((complaint) => complaint.citizenUid === authenticatedUser.uid)
@@ -739,10 +820,43 @@ app.get(
 );
 
 app.get(
+  '/api/complaints/:id',
+  authenticate,
+  requireRole('citizen', 'officer', 'engineer', 'admin'),
+  async (req: Request, res: Response) => {
+    const authenticatedUser = req.authUser;
+    if (!authenticatedUser) return res.status(401).json({ error: 'Authentication required.' });
+    if (persistenceMode === 'postgres') {
+      try {
+        const complaint = await new ComplaintRepository(getPool()).getById(
+          req.params.id,
+          authenticatedUser.role === 'citizen' ? authenticatedUser.uid : undefined
+        );
+        return complaint
+          ? res.json(complaint)
+          : res.status(404).json({ error: 'Complaint not found.' });
+      } catch (error) {
+        console.error('PostgreSQL complaint lookup failed.', error instanceof Error ? error.message : 'Unknown error');
+        return res.status(503).json({ error: 'Complaint service is temporarily unavailable.' });
+      }
+    }
+    const complaint = complaints.find((item) => item.id === req.params.id);
+    if (!complaint || (authenticatedUser.role === 'citizen' && complaint.citizenUid !== authenticatedUser.uid)) {
+      return res.status(404).json({ error: 'Complaint not found.' });
+    }
+    return res.json(complaint);
+  }
+);
+
+app.get(
   '/api/clusters',
   authenticate,
   requireRole('officer', 'engineer', 'admin'),
-  (_req: Request, res: Response) => {
+  async (_req: Request, res: Response) => {
+  if(persistenceMode==='postgres') {
+    try { return res.json(await new ComplaintRepository(getPool()).listClusters()); }
+    catch(error) { console.error('PostgreSQL cluster query failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Cluster service is temporarily unavailable.'}); }
+  }
   res.json(clusters);
   }
 );
@@ -751,14 +865,20 @@ app.get(
   '/api/clusters/:id',
   authenticate,
   requireRole('officer', 'engineer', 'admin'),
-  (req: Request, res: Response) => {
-  const cluster = clusters.find((c) => c.id === req.params.id);
+  async (req: Request, res: Response) => {
+  let cluster = clusters.find((c) => c.id === req.params.id);
+  let clusterComplaints:Complaint[]=[];
+  if(persistenceMode==='postgres') {
+    try {
+      const repository=new ComplaintRepository(getPool());
+      [cluster]=[(await repository.listClusters()).find((item)=>item.id===req.params.id)];
+      if(cluster) clusterComplaints=(await repository.listAll()).filter((item)=>item.clusterId===cluster!.id);
+    } catch(error) { console.error('PostgreSQL cluster lookup failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Cluster service is temporarily unavailable.'}); }
+  }
   if (!cluster) {
     return res.status(404).json({ error: 'Cluster not found' });
   }
-  const clusterComplaints = complaints.filter((c) =>
-    cluster.complaintIds.includes(c.id)
-  );
+  if(persistenceMode!=='postgres') clusterComplaints=complaints.filter((c)=>cluster!.complaintIds.includes(c.id));
   if (!cluster.fingerprint) {
     cluster.fingerprint = generateClusterFingerprint(cluster, clusterComplaints);
   }
@@ -773,10 +893,27 @@ app.post(
   writeRequestLimiter,
   requireRole('citizen', 'officer', 'engineer', 'admin'),
   async (req: Request, res: Response) => {
+  const previousPostgresModeState = persistenceMode === 'postgres'
+    ? {
+      complaints: structuredClone(complaints),
+      clusters: structuredClone(clusters),
+      inspectionTasks: structuredClone(inspectionTasks),
+      notifications: structuredClone(notifications),
+      auditLogs: structuredClone(auditLogs),
+    }
+    : undefined;
+  const pendingPostgresTasks: InspectionTask[] = [];
+  const pendingPostgresNotifications: CivicNotification[] = [];
   try {
     const authenticatedUser = req.authUser;
     if (!authenticatedUser) {
       return res.status(401).json({ error: 'Authentication required.' });
+    }
+
+    let workingComplaints=complaints, workingClusters=clusters, workingTasks=inspectionTasks;
+    if(persistenceMode==='postgres') {
+      const repository=new ComplaintRepository(getPool());
+      [workingComplaints,workingClusters,workingTasks]=await Promise.all([repository.listAll(),repository.listClusters(),repository.listInspectionTasks()]);
     }
 
     const body = isRecord(req.body) ? req.body : {};
@@ -941,7 +1078,7 @@ app.post(
     let duplicateOfId: string | undefined = undefined;
     const now = Date.now();
 
-    for (const c of complaints) {
+    for (const c of workingComplaints) {
       const cTime = new Date(c.createdAt).getTime();
       const diffHours = (now - cTime) / (1000 * 60 * 60);
       if (diffHours < 24) {
@@ -960,7 +1097,7 @@ app.post(
 
     // 5. Automated Department Resolution & Priority
     const { department, team } = resolveDepartmentAndAssignment(resolvedCategory);
-    const complaintId = `COMP-CHN-2026-${String(complaints.length + 1).padStart(3, '0')}`;
+    const complaintId = `COMP-CHN-${randomUUID()}`;
     const nowIso = new Date().toISOString();
 
     // 6. Transparent Multi-Factor Recurrence Matching Engine
@@ -968,7 +1105,7 @@ app.post(
     let highestRecurrenceScore = 0;
     let matchRationale = '';
 
-    for (const cl of clusters) {
+    for (const cl of workingClusters) {
       const dist = getHaversineDistance(resolvedLatitude, resolvedLongitude, cl.latitude, cl.longitude);
       if (dist <= 650) {
         let score = 0;
@@ -1019,7 +1156,7 @@ app.post(
           matchedCluster.daysBetweenRepairAndRecurrence = diffDays;
 
           // Automated Alarm Notification
-          addNotification(
+          const relapseNotification = createNotification(
             'relapse_detected',
             `Post-Repair Relapse Alert: ${matchedCluster.area}`,
             `New complaint filed ${diffDays} days after completed repair work at ${matchedCluster.area}. Contractor defect liability invoked.`,
@@ -1027,6 +1164,8 @@ app.post(
             matchedCluster.id,
             complaintId
           );
+          if (persistenceMode === 'postgres') pendingPostgresNotifications.push(relapseNotification);
+          else addNotification(relapseNotification.type,relapseNotification.title,relapseNotification.message,relapseNotification.severity,relapseNotification.clusterId,relapseNotification.complaintId);
         }
       }
 
@@ -1050,23 +1189,24 @@ app.post(
         matchedCluster.priorityScore = matchedCluster.priorityBreakdown.total;
 
         // Auto-create inspection task if none active
-        const existingPendingTask = inspectionTasks.find(
+        const existingPendingTask = workingTasks.find(
           (t) => t.clusterId === matchedCluster?.id && t.status === 'pending'
         );
         if (!existingPendingTask) {
           const newTask = generateInspectionTaskForCluster(matchedCluster, undefined);
-          inspectionTasks.unshift(newTask);
+          if (persistenceMode === 'postgres') pendingPostgresTasks.push(newTask);
+          workingTasks.unshift(newTask);
           matchedCluster.inspectionTasks = matchedCluster.inspectionTasks || [];
           matchedCluster.inspectionTasks.unshift(newTask);
         }
 
         // Regenerate fingerprint
-        const clComplaints = complaints.filter((c) => matchedCluster?.complaintIds.includes(c.id));
+        const clComplaints = workingComplaints.filter((c) => matchedCluster?.complaintIds.includes(c.id));
         matchedCluster.fingerprint = generateClusterFingerprint(matchedCluster, clComplaints);
       }
     } else {
       // Create new cluster
-      const newClusterId = `CLUS-CHN-${String(clusters.length + 1).padStart(3, '0')}`;
+      const newClusterId = `CLUS-CHN-${randomUUID()}`;
       const priorityBreakdown = calculatePriorityBreakdown(1, resolvedSeverity, 1, false);
 
       matchedCluster = {
@@ -1094,11 +1234,12 @@ app.post(
       };
 
       const newTask = generateInspectionTaskForCluster(matchedCluster);
-      inspectionTasks.unshift(newTask);
+      if (persistenceMode === 'postgres') pendingPostgresTasks.push(newTask);
+      workingTasks.unshift(newTask);
       matchedCluster.inspectionTasks = [newTask];
       matchedCluster.fingerprint = generateClusterFingerprint(matchedCluster, []);
 
-      clusters.unshift(matchedCluster);
+      workingClusters.unshift(matchedCluster);
     }
 
     const newComplaint: Complaint = {
@@ -1136,19 +1277,36 @@ app.post(
       geocodingSource,
     };
 
-    complaints.unshift(newComplaint);
+    if (resolvedSeverity === 'critical') {
+      pendingPostgresNotifications.push(createNotification(
+        'critical_complaint',`Critical Emergency Complaint: ${resolvedArea}`,
+        `${resolvedTitle} reported with high public hazard risk. Fast-track SLA active.`,
+        'critical',matchedCluster.id,complaintId
+      ));
+    }
+    if (persistenceMode === 'postgres') {
+      await new ComplaintRepository(getPool()).create(newComplaint, matchedCluster, authenticatedUser.uid,pendingPostgresTasks,pendingPostgresNotifications);
+      complaints=workingComplaints;
+      clusters=workingClusters;
+      inspectionTasks=workingTasks;
+      notifications.unshift(...pendingPostgresNotifications);
+    }
+    workingComplaints.unshift(newComplaint);
+    if(persistenceMode==='postgres') complaints=workingComplaints;
 
     // Audit Log Entry
-    addAuditLog(
-      'complaint',
-      complaintId,
-      'Complaint Registered & Triaged',
-      authenticatedUser.uid,
-      `Registered at ${resolvedArea} (Zone: ${resolvedZone}). Assigned to ${department}. Recurrence Cluster: ${matchedCluster.id}.`
-    );
+    if (persistenceMode !== 'postgres') {
+      addAuditLog(
+        'complaint',
+        complaintId,
+        'Complaint Registered & Triaged',
+        authenticatedUser.uid,
+        `Registered at ${resolvedArea} (Zone: ${resolvedZone}). Assigned to ${department}. Recurrence Cluster: ${matchedCluster.id}.`
+      );
+    }
 
     // Notification if Critical Severity
-    if (resolvedSeverity === 'critical') {
+    if (resolvedSeverity === 'critical' && persistenceMode !== 'postgres') {
       addNotification(
         'critical_complaint',
         `Critical Emergency Complaint: ${resolvedArea}`,
@@ -1159,7 +1317,7 @@ app.post(
       );
     }
 
-    saveState();
+    if (persistenceMode !== 'postgres') saveState();
 
     res.status(201).json({
       complaint: newComplaint,
@@ -1170,8 +1328,16 @@ app.post(
       matchRationale,
     });
   } catch (err) {
+    if (previousPostgresModeState) {
+      complaints = previousPostgresModeState.complaints;
+      clusters = previousPostgresModeState.clusters;
+      inspectionTasks = previousPostgresModeState.inspectionTasks;
+      notifications = previousPostgresModeState.notifications;
+      auditLogs = previousPostgresModeState.auditLogs;
+    }
     console.error('Error creating complaint:', err);
-    res.status(500).json({ error: 'Complaint could not be processed or saved.' });
+    res.status(persistenceMode === 'postgres' ? 503 : 500)
+      .json({ error: 'Complaint could not be processed or saved.' });
   }
   }
 );
@@ -1181,8 +1347,12 @@ app.get(
   '/api/inspection-tasks',
   authenticate,
   requireRole('officer', 'engineer', 'admin'),
-  (_req: Request, res: Response) => {
-  res.json(inspectionTasks);
+  async (_req: Request, res: Response) => {
+  if (persistenceMode === 'postgres') {
+    try { return res.json(await new ComplaintRepository(getPool()).listInspectionTasks()); }
+    catch (error) { console.error('PostgreSQL task query failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Inspection task service is temporarily unavailable.'}); }
+  }
+  return res.json(inspectionTasks);
   }
 );
 
@@ -1192,13 +1362,17 @@ app.post(
   authenticate,
   writeRequestLimiter,
   requireRole('officer', 'engineer', 'admin'),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
   const authenticatedUser = req.authUser;
   if (!authenticatedUser) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
 
-  const cluster = clusters.find((c) => c.id === req.params.id);
+  let cluster = clusters.find((c) => c.id === req.params.id);
+  if(persistenceMode==='postgres') {
+    try { cluster=(await new ComplaintRepository(getPool()).listClusters()).find((item)=>item.id===req.params.id); }
+    catch(error) { console.error('PostgreSQL repair cluster lookup failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Repair service is temporarily unavailable.'}); }
+  }
   if (!cluster) {
     return res.status(404).json({ error: 'Cluster not found' });
   }
@@ -1227,7 +1401,7 @@ app.post(
   }
 
   const nowIso = new Date().toISOString();
-  const repairId = `REP-CHN-${Date.now().toString().slice(-4)}`;
+  const repairId = `REP-${randomUUID()}`;
 
   const newRepair: RepairRecord = {
     id: repairId,
@@ -1243,17 +1417,6 @@ app.post(
     estimatedCostINR: typeof estimatedCostINR === 'number' ? estimatedCostINR : undefined,
     workCompletedAt: nowIso,
   };
-
-  cluster.repairs.push(newRepair);
-  cluster.lastRepairedAt = nowIso;
-  cluster.status = 'work_completed_pending_inspection';
-
-  // Update associated complaints
-  complaints.forEach((c) => {
-    if (cluster.complaintIds.includes(c.id)) {
-      c.status = 'work_completed_pending_inspection';
-    }
-  });
 
   // Automated Follow-up checks schedule (7, 30, 90 days)
   const now = Date.now();
@@ -1286,20 +1449,16 @@ app.post(
       notes: 'End-of-warranty defect liability release',
     },
   ];
-  cluster.followUpChecks = followUpChecks;
-
-  // Auto-generate inspection task
-  const inspectionTask = generateInspectionTaskForCluster(cluster);
-  inspectionTasks.unshift(inspectionTask);
-  cluster.inspectionTasks = cluster.inspectionTasks || [];
-  cluster.inspectionTasks.unshift(inspectionTask);
-
-  // Update fingerprint
+  const updatedCluster = structuredClone(cluster);
+  updatedCluster.repairs.push(newRepair);
+  updatedCluster.lastRepairedAt = nowIso;
+  updatedCluster.status = 'work_completed_pending_inspection';
+  updatedCluster.followUpChecks = followUpChecks;
+  const inspectionTask = generateInspectionTaskForCluster(updatedCluster);
+  updatedCluster.inspectionTasks = [inspectionTask, ...(updatedCluster.inspectionTasks || [])];
   const clComplaints = complaints.filter((c) => cluster.complaintIds.includes(c.id));
-  cluster.fingerprint = generateClusterFingerprint(cluster, clComplaints);
-
-  // Notifications and audit
-  addNotification(
+  updatedCluster.fingerprint = generateClusterFingerprint(updatedCluster, clComplaints);
+  const repairNotification = createNotification(
     'repair_awaiting_verification',
     `Work Completed - Pending Inspection: ${cluster.area}`,
     `${workType} logged by ${newRepair.officerName}. Two-gate policy requires engineer QC sign-off before closure.`,
@@ -1307,17 +1466,30 @@ app.post(
     cluster.id
   );
 
-  addAuditLog(
-    'repair',
-    repairId,
-    'Civil Intervention Logged',
-    authenticatedUser.uid,
-    `Work type: ${workType}. Contractor: ${newRepair.contractorAgency || 'Not provided'}. Cost: ${
-      newRepair.estimatedCostINR === undefined ? 'Not provided' : `INR ${newRepair.estimatedCostINR}`
-    }.`
-  );
+  if (persistenceMode === 'postgres') {
+    try {
+      await new ComplaintRepository(getPool()).recordRepair(cluster.id, newRepair, followUpChecks, authenticatedUser.uid, inspectionTask, repairNotification,updatedCluster.fingerprint);
+    } catch (error) {
+      if (error instanceof ClusterWorkflowConflictError) return res.status(409).json({error:error.message});
+      console.error('PostgreSQL repair transaction failed.', error instanceof Error ? error.message : 'Unknown error');
+      return res.status(503).json({ error: 'Repair service is temporarily unavailable.' });
+    }
+  }
+  Object.assign(cluster, updatedCluster);
+  if(persistenceMode==='postgres') { const index=clusters.findIndex((item)=>item.id===cluster!.id); if(index>=0) clusters[index]=cluster; else clusters.unshift(cluster); }
+  complaints.forEach((complaint) => { if (cluster.complaintIds.includes(complaint.id) && complaint.status !== 'verified_resolved') complaint.status = 'work_completed_pending_inspection'; });
+  inspectionTasks.unshift(inspectionTask);
+  if (persistenceMode === 'postgres') notifications.unshift(repairNotification);
+  else addNotification(repairNotification.type,repairNotification.title,repairNotification.message,repairNotification.severity,repairNotification.clusterId,repairNotification.complaintId);
 
-  saveState();
+  if (persistenceMode !== 'postgres') {
+    addAuditLog(
+      'repair', repairId, 'Civil Intervention Logged', authenticatedUser.uid,
+      `Work type: ${workType}. Contractor: ${newRepair.contractorAgency || 'Not provided'}. Cost: ${newRepair.estimatedCostINR === undefined ? 'Not provided' : `INR ${newRepair.estimatedCostINR}`}.`
+    );
+  }
+
+  if (persistenceMode !== 'postgres') saveState();
   res.json({ cluster, repair: newRepair, inspectionTask, followUpChecks });
   }
 );
@@ -1328,13 +1500,17 @@ app.post(
   authenticate,
   writeRequestLimiter,
   requireRole('engineer', 'admin'),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
   const authenticatedUser = req.authUser;
   if (!authenticatedUser) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
 
-  const cluster = clusters.find((c) => c.id === req.params.id);
+  let cluster = clusters.find((c) => c.id === req.params.id);
+  if(persistenceMode==='postgres') {
+    try { cluster=(await new ComplaintRepository(getPool()).listClusters()).find((item)=>item.id===req.params.id); }
+    catch(error) { console.error('PostgreSQL inspection cluster lookup failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Inspection service is temporarily unavailable.'}); }
+  }
   if (!cluster) {
     return res.status(404).json({ error: 'Cluster not found' });
   }
@@ -1375,7 +1551,7 @@ app.post(
   }
 
   const nowIso = new Date().toISOString();
-  const inspectionId = `INSP-CHN-${Date.now().toString().slice(-4)}`;
+  const inspectionId = `INSP-${randomUUID()}`;
   const inspectorName = authenticatedUser.uid;
 
   const newInspection: InspectionRecord = {
@@ -1392,11 +1568,34 @@ app.post(
     verifiedAt: nowIso,
   };
 
-  cluster.inspections.push(newInspection);
+  const updatedCluster = structuredClone(cluster);
+  updatedCluster.inspections.push(newInspection);
+  updatedCluster.status = approvalStatus === 'approved_verified' ? 'verified_resolved' : 'in_remediation';
+  if (approvalStatus === 'approved_verified') updatedCluster.isPostRepairRecurrence = false;
+  const clComplaints = complaints.filter((c) => cluster.complaintIds.includes(c.id));
+  updatedCluster.fingerprint = generateClusterFingerprint(updatedCluster, clComplaints);
+  const inspectionNotification = approvalStatus === 'approved_verified'
+    ? createNotification('system_alert',`Cluster Verified & Resolved: ${cluster.area}`,`Certified by ${inspectorName}. Residual silt ${siltLevelCM}cm and unobstructed flow verified.`,'info',cluster.id)
+    : createNotification('inspection_due',`Inspection Rejected (Rework Required): ${cluster.area}`,`QC inspection rejected by ${inspectorName}. Contractor instructed to re-clear barrel.`,'warning',cluster.id);
+
+  if (persistenceMode === 'postgres') {
+    try {
+      await new ComplaintRepository(getPool()).recordInspection(cluster.id, newInspection, authenticatedUser.uid, inspectionNotification, updatedCluster.fingerprint);
+    } catch (error) {
+      if (error instanceof ClusterWorkflowConflictError) return res.status(409).json({error:error.message});
+      console.error('PostgreSQL inspection transaction failed.', error instanceof Error ? error.message : 'Unknown error');
+      return res.status(503).json({ error: 'Inspection service is temporarily unavailable.' });
+    }
+  }
+
+  Object.assign(cluster,updatedCluster);
+  if(persistenceMode==='postgres') { const index=clusters.findIndex((item)=>item.id===cluster!.id); if(index>=0) clusters[index]=cluster; else clusters.unshift(cluster); }
+  if (persistenceMode === 'postgres') notifications.unshift(inspectionNotification);
+  else addNotification(inspectionNotification.type,inspectionNotification.title,inspectionNotification.message,inspectionNotification.severity,inspectionNotification.clusterId,inspectionNotification.complaintId);
 
   // Complete any pending inspection tasks for this cluster
   inspectionTasks.forEach((t) => {
-    if (t.clusterId === cluster.id && t.status === 'pending') {
+    if (t.clusterId === cluster.id && ['pending','in_progress','overdue'].includes(t.status)) {
       t.status = 'completed';
       t.findings = inspectionFindings;
       t.siltLevelCM = Number(siltLevelCM);
@@ -1415,37 +1614,21 @@ app.post(
       }
     });
 
-    addNotification(
-      'system_alert',
-      `Cluster Verified & Resolved: ${cluster.area}`,
-      `Certified by ${inspectorName}. Residual silt ${siltLevelCM}cm and unobstructed flow verified.`,
-      'info',
-      cluster.id
-    );
   } else {
     cluster.status = 'in_remediation';
-    addNotification(
-      'inspection_due',
-      `Inspection Rejected (Rework Required): ${cluster.area}`,
-      `QC inspection rejected by ${inspectorName}. Contractor instructed to re-clear barrel.`,
-      'warning',
-      cluster.id
-    );
   }
 
   // Update fingerprint
-  const clComplaints = complaints.filter((c) => cluster.complaintIds.includes(c.id));
   cluster.fingerprint = generateClusterFingerprint(cluster, clComplaints);
 
-  addAuditLog(
-    'inspection',
-    inspectionId,
-    `QC Inspection Result: ${newInspection.approvalStatus}`,
-    authenticatedUser.uid,
-    `Silt depth: ${siltLevelCM}cm. Flow clearance: ${waterFlowClearanceObserved ? 'Observed' : 'Not Observed'}.`
-  );
+  if (persistenceMode !== 'postgres') {
+    addAuditLog(
+      'inspection', inspectionId, `QC Inspection Result: ${newInspection.approvalStatus}`,
+      authenticatedUser.uid, `Silt depth: ${siltLevelCM}cm. Flow clearance: ${waterFlowClearanceObserved ? 'Observed' : 'Not Observed'}.`
+    );
+  }
 
-  saveState();
+  if (persistenceMode !== 'postgres') saveState();
   res.json({ cluster, inspection: newInspection });
   }
 );
@@ -1455,8 +1638,12 @@ app.get(
   '/api/notifications',
   authenticate,
   requireRole('officer', 'engineer', 'admin'),
-  (_req: Request, res: Response) => {
-  res.json(notifications);
+  async (req: Request, res: Response) => {
+  if (persistenceMode === 'postgres') {
+    try { return res.json(await new ComplaintRepository(getPool()).listNotifications(req.authUser!.uid)); }
+    catch (error) { console.error('PostgreSQL notification query failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Notification service is temporarily unavailable.'}); }
+  }
+  return res.json(notifications);
   }
 );
 
@@ -1464,7 +1651,15 @@ app.post(
   '/api/notifications/:id/read',
   authenticate,
   requireRole('officer', 'engineer', 'admin'),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
+  if (persistenceMode === 'postgres') {
+    try {
+      const found=await new ComplaintRepository(getPool()).markNotificationRead(req.params.id,req.authUser!.uid);
+      if(!found) return res.status(404).json({success:false,error:'Notification not found.'});
+      const notification=(await new ComplaintRepository(getPool()).listNotifications(req.authUser!.uid)).find((item)=>item.id===req.params.id);
+      return res.json({success:true,notification});
+    } catch(error) { console.error('PostgreSQL notification update failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Notification service is temporarily unavailable.'}); }
+  }
   const notif = notifications.find((n) => n.id === req.params.id);
   if (notif) notif.read = true;
   saveState();
@@ -1476,7 +1671,11 @@ app.post(
   '/api/notifications/mark-all-read',
   authenticate,
   requireRole('officer', 'engineer', 'admin'),
-  (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
+  if (persistenceMode === 'postgres') {
+    try { const total=await new ComplaintRepository(getPool()).markAllNotificationsRead(req.authUser!.uid); return res.json({success:true,total}); }
+    catch(error) { console.error('PostgreSQL notification update failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Notification service is temporarily unavailable.'}); }
+  }
   notifications.forEach((n) => (n.read = true));
   saveState();
   res.json({ success: true, total: notifications.length });
@@ -1488,7 +1687,16 @@ app.get(
   '/api/audit-logs',
   authenticate,
   requireRole('admin'),
-  (_req: Request, res: Response) => {
+  async (_req: Request, res: Response) => {
+  if (persistenceMode === 'postgres') {
+    try {
+      const persistedLogs = await new ComplaintRepository(getPool()).listAuditLogs();
+      return res.json(persistedLogs);
+    } catch (error) {
+      console.error('PostgreSQL audit query failed.', error instanceof Error ? error.message : 'Unknown error');
+      return res.status(503).json({ error: 'Audit service is temporarily unavailable.' });
+    }
+  }
   res.json(auditLogs);
   }
 );
@@ -1569,15 +1777,21 @@ app.post(
   requireRole('officer', 'engineer', 'admin'),
   async (req: Request, res: Response) => {
   const { clusterId } = req.body;
-  const cluster = clusters.find((c) => c.id === clusterId);
+  let cluster = clusters.find((c) => c.id === clusterId);
+  let clusterComplaints:Complaint[]=[];
+  if(persistenceMode==='postgres') {
+    try {
+      const repository=new ComplaintRepository(getPool());
+      cluster=(await repository.listClusters()).find((item)=>item.id===clusterId);
+      if(cluster) clusterComplaints=(await repository.listAll()).filter((item)=>item.clusterId===cluster!.id);
+    } catch(error) { console.error('PostgreSQL root-cause context query failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Cluster analysis service is temporarily unavailable.'}); }
+  }
 
   if (!cluster) {
     return res.status(404).json({ error: 'Cluster not found' });
   }
 
-  const clusterComplaints = complaints.filter((c) =>
-    cluster.complaintIds.includes(c.id)
-  );
+  if(persistenceMode!=='postgres') clusterComplaints=complaints.filter((c)=>cluster!.complaintIds.includes(c.id));
 
   if (!ai) {
     return res.status(503).json({ error: 'Root-cause analysis service is not configured.' });
@@ -1669,9 +1883,15 @@ Return ONLY a JSON response conforming strictly to:
       modelUsed: 'gemini-3.8-flash',
     };
 
-    cluster.aiAnalysis = analysis;
-    cluster.fingerprint = generateClusterFingerprint(cluster, clusterComplaints);
-    saveState();
+    const updatedCluster=structuredClone(cluster);
+    updatedCluster.aiAnalysis=analysis;
+    updatedCluster.fingerprint=generateClusterFingerprint(updatedCluster,clusterComplaints);
+    if(persistenceMode==='postgres') {
+      try { await new ComplaintRepository(getPool()).updateClusterAnalysis(cluster.id,analysis,updatedCluster.fingerprint,req.authUser!.uid); }
+      catch(error) { console.error('PostgreSQL cluster analysis persistence failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Cluster analysis could not be saved.'}); }
+    }
+    Object.assign(cluster,updatedCluster);
+    if(persistenceMode!=='postgres') saveState();
     return res.json({ cluster, analysis });
   } catch (err) {
     console.warn('Gemini analysis request failed:', err);
@@ -1723,18 +1943,24 @@ app.post(
 
   const selectedModel = 'gemini-3.8-flash';
 
+  let chatComplaints=complaints,chatClusters=clusters,chatTasks=inspectionTasks;
+  if(persistenceMode==='postgres') {
+    try { const repository=new ComplaintRepository(getPool()); [chatComplaints,chatClusters,chatTasks]=await Promise.all([repository.listAll(),repository.listClusters(),repository.listInspectionTasks()]); }
+    catch(error) { console.error('PostgreSQL chat context query failed.',error instanceof Error?error.message:'Unknown error'); return res.status(503).json({error:'Chat context is temporarily unavailable.'}); }
+  }
+
   // Synthesize live database context for the model so answers are factual and evidence-linked!
-  const liveRelapsedClusters = clusters
+  const liveRelapsedClusters = chatClusters
     .filter((c) => c.isPostRepairRecurrence || c.status === 'post_repair_relapse')
     .map((c) => `[${c.id}] ${c.area} (Zone: ${c.zone}, Ward: ${c.ward}, ${c.recurrenceCount} events, relapsed ${c.daysBetweenRepairAndRecurrence || 14}d after repair)`)
     .join('; ');
 
-  const liveTopClusters = clusters
+  const liveTopClusters = chatClusters
     .slice(0, 5)
     .map((c) => `[${c.id}] ${c.area} (${c.recurrenceCount} events, Priority: ${c.priorityScore}/100, Status: ${c.status})`)
     .join('; ');
 
-  const livePendingTasks = inspectionTasks
+  const livePendingTasks = chatTasks
     .filter((t) => t.status === 'pending')
     .slice(0, 4)
     .map((t) => `[${t.id}] ${t.title} for ${t.location} (Due: ${new Date(t.dueDate).toLocaleDateString()})`)
@@ -1745,8 +1971,8 @@ Do not disclose private complaint details, internal repair/inspection records, o
 Provide general civic reporting guidance only.
 ` : `
 CURRENT CIVICLOOP AI LIVE DATABASE CONTEXT (DO NOT FABRICATE DATA, CITE THESE EXACT CLUSTERS AND TASKS):
-- Total Grievances Logged: ${complaints.length}
-- Total Recurrence Clusters: ${clusters.length}
+- Total Grievances Logged: ${chatComplaints.length}
+- Total Recurrence Clusters: ${chatClusters.length}
 - Active Warranty Relapses (Breached after repair): ${liveRelapsedClusters || 'None'}
 - Top Recurrence Hotspots: ${liveTopClusters}
 - Pending Inspection Tasks: ${livePendingTasks || 'None pending'}
@@ -1890,8 +2116,8 @@ app.post(
   authenticate,
   requireRole('admin'),
   (_req: Request, res: Response) => {
-  if (process.env.NODE_ENV === 'production') {
-    return res.status(404).json({ error: 'Demo reset is disabled in production.' });
+  if (process.env.NODE_ENV === 'production' || persistenceMode === 'postgres') {
+    return res.status(404).json({ error: 'Demo reset is unavailable in production or PostgreSQL storage mode.' });
   }
 
   complaints = JSON.parse(JSON.stringify(INITIAL_COMPLAINTS));
@@ -1954,6 +2180,34 @@ app.use((err: unknown, _req: Request, res: Response, next: (error?: unknown) => 
 // Setup Vite middleware in dev or static files in production
 async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
+
+  if (persistenceMode === 'postgres') {
+    try {
+      const repository = new ComplaintRepository(getPool());
+      const missingSourceIds = await repository.findMissingIds(legacyComplaints.map((complaint) => complaint.id));
+      const missingClusterIds = await repository.findMissingClusterIds(legacyClusters.map((cluster) => cluster.id));
+      const snapshotTaskIds=[...new Set([...legacyInspectionTasks,...legacyClusters.flatMap((cluster)=>cluster.inspectionTasks||[])].map((task)=>task.id))];
+      const [missingRepairs,missingInspections,missingTasks,missingFollowUps,missingNotifications,missingAudits]=await Promise.all([
+        repository.findMissingSnapshotIds('work_orders',legacyClusters.flatMap((cluster)=>cluster.repairs.map((record)=>record.id))),
+        repository.findMissingSnapshotIds('inspections',legacyClusters.flatMap((cluster)=>cluster.inspections.map((record)=>record.id))),
+        repository.findMissingSnapshotIds('inspection_tasks',snapshotTaskIds),
+        repository.findMissingSnapshotIds('follow_up_checks',legacyClusters.flatMap((cluster)=>cluster.followUpChecks||[]).map((record)=>record.id)),
+        repository.findMissingSnapshotIds('notifications',legacyNotifications.map((record)=>record.id)),
+        repository.findMissingSnapshotIds('audit_logs',legacyAuditLogs.map((record)=>record.id)),
+      ]);
+      const missingOperationalCount=missingRepairs.length+missingInspections.length+missingTasks.length+missingFollowUps.length+missingNotifications.length+missingAudits.length;
+      if (missingSourceIds.length > 0 || missingClusterIds.length > 0 || missingOperationalCount>0) {
+        throw new Error(`PostgreSQL is missing ${missingSourceIds.length} complaint(s), ${missingClusterIds.length} cluster(s), and ${missingOperationalCount} operational record(s) from the preserved JSON snapshot. Validate/import the snapshot before using PostgreSQL storage.`);
+      }
+      [complaints,clusters,inspectionTasks,notifications,auditLogs] = await Promise.all([
+        repository.listAll(),repository.listClusters(),repository.listInspectionTasks(),
+        repository.listNotificationsWithLegacyReadState(),repository.listAuditLogs(),
+      ]);
+    } catch (error) {
+      await closePool();
+      throw new Error(`PostgreSQL complaint storage is unavailable: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  }
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');

@@ -1,0 +1,48 @@
+{
+  "complaints": [
+    {
+      "id": "COMP-CHN-2026-001",
+      "citizenUid": "test-firebase-uid",
+      "category": "Potholes & Road Damage",
+      "title": "Synthetic fixture complaint",
+      "description": "Synthetic fixture only.",
+      "originalLanguage": "en",
+      "area": "Test area",
+      "zone": "Test zone",
+      "ward": 1,
+      "landmark": "",
+      "latitude": 13,
+      "longitude": 80,
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "severity": "low",
+      "status": "reported",
+      "clusterId": "test-cluster-1"
+    }
+  ],
+  "clusters": [
+    {
+      "id": "test-cluster-1",
+      "title": "Synthetic fixture cluster",
+      "category": "Potholes & Road Damage",
+      "area": "Test area",
+      "zone": "Test zone",
+      "ward": 1,
+      "latitude": 13,
+      "longitude": 80,
+      "radiusMeters": 300,
+      "complaintIds": ["COMP-CHN-001"],
+      "recurrenceCount": 1,
+      "firstReportedAt": "2026-01-01T00:00:00.000Z",
+      "lastReportedAt": "2026-01-01T00:00:00.000Z",
+      "status": "chronic_active",
+      "priorityScore": 10,
+      "priorityBreakdown": { "total": 10 },
+      "repairs": [],
+      "inspections": [],
+      "isPostRepairRecurrence": false
+    }
+  ],
+  "inspectionTasks": [],
+  "notifications": [],
+  "auditLogs": []
+}

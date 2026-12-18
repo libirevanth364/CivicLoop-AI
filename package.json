@@ -13,12 +13,14 @@
     "db:import-json": "tsx scripts/import-json-state.ts",
     "test:db-import": "tsx --test tests/jsonImportValidation.test.ts",
     "test:db-schema": "tsx --test tests/postgresSchema.integration.test.ts",
+    "test:db-complaints": "tsx --test tests/complaintRepository.integration.test.ts",
+    "test:db-e2e": "tsx --test tests/postgresWorkflow.e2e.test.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test:api-auth": "tsx --test tests/serverAuth.test.ts tests/jsonStateStore.test.ts",
     "test:firestore-rules": "firebase emulators:exec --project civicloop-rules-test --only firestore \"tsx --test tests/firestore.rules.test.ts\"",
-    "test": "npm run test:api-auth && npm run test:db-import && npm run test:db-schema && npm run test:firestore-rules"
+    "test": "npm run test:api-auth && npm run test:db-import && npm run test:db-schema && npm run test:db-complaints && npm run test:db-e2e && npm run test:firestore-rules"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

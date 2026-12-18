@@ -17,14 +17,16 @@ type State = {
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const validateOnly = args.includes('--validate-only');
+const repairLegacyClusterLinks = args.includes('--repair-legacy-cluster-links');
 const fileIndex = args.indexOf('--file');
 const sourcePath = path.resolve(fileIndex >= 0 ? args[fileIndex + 1] || '' : '.civicloop_state.json');
-const report: { source: string; dryRun: boolean; counts: Record<string, number>; before: Record<string, number>; after: Record<string, number>; errors: string[] } = {
+const report: { source: string; dryRun: boolean; counts: Record<string, number>; before: Record<string, number>; after: Record<string, number>; repairs: Array<{ clusterId: string; from: string; to: string }>; errors: string[] } = {
   source: sourcePath,
   dryRun,
   counts: {},
   before: {},
   after: {},
+  repairs: [],
   errors: [],
 };
 
@@ -101,6 +103,27 @@ function json(value: unknown): string | null {
   return value === undefined || value === null ? null : JSON.stringify(value);
 }
 
+function repairUnambiguousLegacyClusterLinks(state: State): void {
+  const complaintsById = new Set(state.complaints.map((complaint) => complaint.id).filter((id): id is string => typeof id === 'string'));
+  for (const cluster of state.clusters) {
+    if (!Array.isArray(cluster.complaintIds)) continue;
+    cluster.complaintIds = cluster.complaintIds.map((value) => {
+      if (typeof value !== 'string' || complaintsById.has(value)) return value;
+      const shortId = value.match(/^COMP-CHN-(\d+)$/);
+      if (!shortId || typeof cluster.id !== 'string') return value;
+      const candidates = state.complaints.filter((complaint) => {
+        if (complaint.clusterId !== cluster.id || typeof complaint.id !== 'string') return false;
+        const canonicalId = complaint.id.match(/^COMP-CHN-\d{4}-(\d+)$/);
+        return canonicalId !== null && Number(canonicalId[1]) === Number(shortId[1]);
+      });
+      if (candidates.length !== 1 || typeof candidates[0].id !== 'string') return value;
+      const canonicalId = candidates[0].id;
+      report.repairs.push({ clusterId: cluster.id, from: value, to: canonicalId });
+      return canonicalId;
+    });
+  }
+}
+
 async function run(): Promise<void> {
   if (!fs.existsSync(sourcePath)) throw new Error(`Source state file not found: ${sourcePath}`);
   const parsed: unknown = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
@@ -136,6 +159,7 @@ async function run(): Promise<void> {
     notifications: arrayField(parsed, 'notifications', errors),
     auditLogs: arrayField(parsed, 'auditLogs', errors),
   };
+  if (repairLegacyClusterLinks) repairUnambiguousLegacyClusterLinks(state);
 
   const allIds = new Map<string, Set<string>>();
   const checkIds = (table: string, rows: Row[], label: string) => {
