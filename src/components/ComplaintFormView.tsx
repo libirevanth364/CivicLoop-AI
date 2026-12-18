@@ -243,7 +243,7 @@ export const ComplaintFormView: React.FC<Props> = ({
               </p>
             ) : submissionResult.isRecurrent ? (
               <p>
-                🔥 <strong>RECURRENCE DETECTED:</strong> Correlated with existing chronic cluster <strong>{submissionResult.clusterId}</strong>. Priority score elevated.
+                <strong>RECURRENCE DETECTED:</strong> Correlated with existing chronic cluster <strong>{submissionResult.clusterId}</strong>. Priority score elevated.
               </p>
             ) : (
               <p>New municipal incident ticket created. Routing to Ward Assistant Engineer.</p>

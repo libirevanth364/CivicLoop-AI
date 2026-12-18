@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   FileText,
@@ -48,66 +48,35 @@ export const ComplaintFormModal: React.FC<Props> = ({
   const [photoUrl, setPhotoUrl] = useState('');
 
   const [isTranslating, setIsTranslating] = useState(false);
+  const [isLocating, setIsLocating] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [submissionResult, setSubmissionResult] = useState<{
     success: boolean;
+    complaintId?: string;
     isRecurrent?: boolean;
     clusterId?: string;
     isPostRepairRelapse?: boolean;
   } | null>(null);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogRef.current?.querySelector<HTMLElement>('button, input, select, textarea')?.focus();
+    const handleDialogKeys = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const controls = [...dialogRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]')];
+      if (!controls.length) return;
+      if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls[controls.length - 1].focus(); }
+      else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) { event.preventDefault(); controls[0].focus(); }
+    };
+    document.addEventListener('keydown', handleDialogKeys);
+    return () => { document.removeEventListener('keydown', handleDialogKeys); previousFocus?.focus(); };
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
-
-  // Quick preset locations in Chennai
-  const presets = [
-    {
-      name: 'Velachery 100ft Rd',
-      zone: 'Zone 13 - Adyar',
-      ward: 178,
-      lat: 12.9915,
-      lng: 80.2185,
-      landmark: 'Near Phoenix Marketcity',
-      sampleTanglish: 'Velachery 100 feet road la heavy water stagnation. Every mild shower makes water enter showrooms and service road.',
-    },
-    {
-      name: 'T. Nagar Bazullah Rd',
-      zone: 'Zone 10 - Kodambakkam',
-      ward: 136,
-      lat: 13.0418,
-      lng: 80.2335,
-      landmark: 'Hindi Prachar Sabha corner',
-      sampleTanglish: 'Bazullah road la drain overflow aagi knee deep water nikkuthu. Vehicle totally stuck.',
-    },
-    {
-      name: 'Madipakkam Ram Nagar',
-      zone: 'Zone 14 - Perungudi',
-      ward: 188,
-      lat: 12.9642,
-      lng: 80.2014,
-      landmark: 'Ram Nagar South 3rd Cross',
-      sampleTanglish: 'Madipakkam Ram Nagar la lake overflow aagi veetukulla thanni vandhuduchu 2 days ah.',
-    },
-    {
-      name: 'Vyasarpadi Subway',
-      zone: 'Zone 4 - Tondiarpet',
-      ward: 35,
-      lat: 13.1118,
-      lng: 80.2642,
-      landmark: 'Ganesapuram Railway Underpass',
-      sampleTanglish: 'Ganesapuram subway keezha 5 feet thanni nikkuthu. Pump stopped working.',
-    },
-  ];
-
-  const handleApplyPreset = (p: typeof presets[0]) => {
-    setArea(p.name);
-    setZone(p.zone);
-    setWard(p.ward);
-    setLatitude(p.lat);
-    setLongitude(p.lng);
-    setLandmark(p.landmark);
-    setDescription(p.sampleTanglish);
-  };
 
   const handleTranslateTanglish = async () => {
     if (!description.trim()) return;
@@ -141,6 +110,19 @@ export const ComplaintFormModal: React.FC<Props> = ({
     } finally {
       setIsTranslating(false);
     }
+  };
+
+  const handleUseLocation = () => {
+    if (!navigator.geolocation) { setFormError('Location is not available in this browser. Enter the coordinates manually.'); return; }
+    setIsLocating(true); setFormError('');
+    navigator.geolocation.getCurrentPosition((position) => {
+      setLatitude(Number(position.coords.latitude.toFixed(6)));
+      setLongitude(Number(position.coords.longitude.toFixed(6)));
+      setIsLocating(false);
+    }, () => {
+      setFormError('We could not access your location. Check browser permission or enter the coordinates manually.');
+      setIsLocating(false);
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -180,14 +162,11 @@ export const ComplaintFormModal: React.FC<Props> = ({
       }
       setSubmissionResult({
         success: true,
+        complaintId: data.complaint?.id,
         isRecurrent: data.isRecurrent,
         clusterId: data.cluster?.id,
         isPostRepairRelapse: data.isPostRepairRelapse,
       });
-      setTimeout(() => {
-        onSubmitSuccess();
-        onClose();
-      }, 2200);
     } catch (err) {
       console.error('Submit complaint error:', err);
       setFormError(err instanceof Error ? err.message : 'Complaint could not be submitted.');
@@ -197,27 +176,26 @@ export const ComplaintFormModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-      <div className="bg-white w-full max-w-2xl rounded-xl border border-gray-200 shadow-2xl flex flex-col max-h-[92vh] overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="civic-dialog-backdrop">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="complaint-dialog-title" className="civic-dialog-panel">
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-gray-200 bg-gray-50/70 flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-xs bg-indigo-50 text-indigo-700 font-bold px-2 py-0.5 rounded border border-indigo-200 uppercase">
-                Citizen Triage
-              </span>
-              <span className="text-xs text-gray-500 font-medium">15 GCC Zones</span>
+              <span className="text-xs bg-indigo-50 text-indigo-700 font-bold px-2 py-0.5 rounded border border-indigo-200 uppercase">Civic service request</span>
             </div>
-            <h2 className="text-base sm:text-lg font-bold text-gray-900 tracking-tight mt-1">
-              {currentLang === 'en' ? 'Report Municipal Complaint' : 'மாநகராட்சி புகார் பதிவு'}
+            <h2 id="complaint-dialog-title" className="text-base sm:text-lg font-bold text-gray-900 tracking-tight mt-1">
+              {currentLang === 'en' ? 'Report a civic issue' : 'பொதுப் பிரச்சினையைப் புகாரளிக்கவும்'}
             </h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              CivicLoop automatically correlates your report with nearby historical incidents to identify systemic recurrence.
+              Share what happened and where. Your report will be linked to your account so you can follow its progress.
             </p>
           </div>
 
           <button
             onClick={onClose}
+            type="button"
+            aria-label="Close report form"
             className="p-1 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -226,26 +204,6 @@ export const ComplaintFormModal: React.FC<Props> = ({
 
         {/* Body */}
         <div className="flex-1 p-5 overflow-y-auto space-y-4 text-xs">
-          {/* Presets */}
-          <div className="bg-indigo-50/60 p-3 rounded-lg border border-indigo-100 space-y-1.5">
-            <span className="font-bold text-indigo-900 text-[11px] flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-              Quick Chennai Test Presets (Click to autofill):
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {presets.map((p) => (
-                <button
-                  key={p.name}
-                  type="button"
-                  onClick={() => handleApplyPreset(p)}
-                  className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded text-[11px] font-medium transition cursor-pointer"
-                >
-                  {p.name} ({p.zone.split('-')[0].trim()})
-                </button>
-              ))}
-            </div>
-          </div>
-
           {/* Submission Result Feedback */}
           {submissionResult && (
             <div
@@ -259,8 +217,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
             >
               <div className="flex items-center gap-2 font-bold text-sm">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>Complaint Successfully Logged!</span>
+                <span>Report received</span>
               </div>
+              {submissionResult.complaintId && <p>Reference: <strong>{submissionResult.complaintId}</strong></p>}
               {submissionResult.isPostRepairRelapse && (
                 <p className="font-semibold text-rose-700">
                   ⚠️ ALARM: Correlated to completed repair at cluster {submissionResult.clusterId}. Escalated as Contractor Warranty Relapse!
@@ -282,12 +241,12 @@ export const ComplaintFormModal: React.FC<Props> = ({
           )}
 
           {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-4">
+          {!submissionResult && <form onSubmit={handleSubmit} className="space-y-4">
             {/* Description & Tanglish AI Translation */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-gray-700 font-semibold">
-                  Complaint Description (Supports English, Tamil, or Tanglish)
+                <label htmlFor="complaint-description" className="text-gray-700 font-semibold">
+                  {currentLang === 'ta' ? 'புகார் விவரம் (தமிழ், ஆங்கிலம் அல்லது Tanglish)' : 'What happened? (English, Tamil, or Tanglish)'}
                 </label>
                 <button
                   type="button"
@@ -296,20 +255,21 @@ export const ComplaintFormModal: React.FC<Props> = ({
                   className="text-[11px] font-bold text-indigo-600 hover:text-indigo-700 flex items-center gap-1 cursor-pointer disabled:opacity-40"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>{isTranslating ? 'Translating with Gemini...' : 'Translate & Autofill with AI'}</span>
+                  <span>{isTranslating ? t.analyzingWithGemini : t.translateWithAi}</span>
                 </button>
               </div>
               <textarea
+                id="complaint-description"
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="e.g. Velachery 100ft road la heavy water stagnation, drain block aagirukku 3 days ah..."
+                placeholder={t.tanglishHelper}
                 className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2.5 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
                 required
               />
               {englishTranslation && (
                 <div className="mt-1.5 p-2 bg-indigo-50 rounded border border-indigo-100 text-[11px] text-indigo-900">
-                  <strong>English Translation:</strong> {englishTranslation}
+                <strong>{currentLang === 'ta' ? 'ஆங்கில மொழிபெயர்ப்பு:' : 'English translation:'}</strong> {englishTranslation}
                 </div>
               )}
             </div>
@@ -317,8 +277,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
             {/* Grid fields */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Infrastructure Category</label>
+                <label htmlFor="complaint-category" className="block text-gray-700 font-semibold mb-1">{currentLang === 'ta' ? 'உள்கட்டமைப்பு வகை' : 'Infrastructure category'}</label>
                 <select
+                  id="complaint-category"
                   value={category}
                   onChange={(e) => setCategory(e.target.value as ComplaintCategory)}
                   className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
@@ -333,8 +294,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Severity Level</label>
+                <label htmlFor="complaint-severity" className="block text-gray-700 font-semibold mb-1">{currentLang === 'ta' ? 'தீவிரம்' : 'Severity'}</label>
                 <select
+                  id="complaint-severity"
                   value={severity}
                   onChange={(e) => setSeverity(e.target.value as ComplaintSeverity)}
                   className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
@@ -348,8 +310,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Area / Street Name</label>
+                <label htmlFor="complaint-area" className="block text-gray-700 font-semibold mb-1">{currentLang === 'ta' ? 'பகுதி அல்லது தெரு' : 'Area or street'}</label>
                 <input
+                  id="complaint-area"
                   type="text"
                   value={area}
                   onChange={(e) => setArea(e.target.value)}
@@ -359,8 +322,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">GCC Zone Division</label>
+                <label htmlFor="complaint-zone" className="block text-gray-700 font-semibold mb-1">{currentLang === 'ta' ? 'சென்னை மண்டலம்' : 'Chennai zone'}</label>
                 <select
+                  id="complaint-zone"
                   value={zone}
                   onChange={(e) => setZone(e.target.value)}
                   className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
@@ -376,8 +340,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Ward Number</label>
+                <label htmlFor="complaint-ward" className="block text-gray-700 font-semibold mb-1">{currentLang === 'ta' ? 'வார்டு எண்' : 'Ward number'}</label>
                 <input
+                  id="complaint-ward"
                   type="number"
                   value={ward}
                   onChange={(e) => setWard(e.target.value === '' ? '' : Number(e.target.value))}
@@ -388,9 +353,15 @@ export const ComplaintFormModal: React.FC<Props> = ({
                 />
               </div>
 
+              <div className="civic-coordinate-heading">
+                <p className="civic-form-label">{currentLang === 'ta' ? 'இடக் குறியீடுகள்' : 'Location coordinates'}</p>
+                <button type="button" className="civic-button civic-button-secondary civic-location-button" onClick={handleUseLocation} disabled={isLocating}><Navigation size={15} />{isLocating ? (currentLang === 'ta' ? 'இடம் கண்டறியப்படுகிறது…' : 'Finding location…') : (currentLang === 'ta' ? 'என் இருப்பிடத்தைப் பயன்படுத்து' : 'Use my location')}</button>
+                <p className="civic-form-help">{currentLang === 'ta' ? 'வரைபடத்தில் புகாரைக் காட்ட மட்டுமே இருப்பிடம் பயன்படும். குறியீடுகளை நீங்களே உள்ளிடலாம்.' : 'Location is used only to place the report on the service map. You may enter coordinates yourself.'}</p>
+              </div>
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Latitude</label>
+                <label htmlFor="complaint-latitude" className="block text-gray-700 font-semibold mb-1">Latitude</label>
                 <input
+                  id="complaint-latitude"
                   type="number"
                   step="any"
                   value={latitude}
@@ -401,8 +372,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Longitude</label>
+                <label htmlFor="complaint-longitude" className="block text-gray-700 font-semibold mb-1">Longitude</label>
                 <input
+                  id="complaint-longitude"
                   type="number"
                   step="any"
                   value={longitude}
@@ -413,8 +385,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Landmark</label>
+                <label htmlFor="complaint-landmark" className="block text-gray-700 font-semibold mb-1">{currentLang === 'ta' ? 'அருகிலுள்ள அடையாளம் (விருப்பம்)' : 'Nearby landmark (optional)'}</label>
                 <input
+                  id="complaint-landmark"
                   type="text"
                   value={landmark}
                   onChange={(e) => setLandmark(e.target.value)}
@@ -423,8 +396,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Citizen Name</label>
+                <label htmlFor="complaint-name" className="block text-gray-700 font-semibold mb-1">{currentLang === 'ta' ? 'உங்கள் பெயர் (விருப்பம்)' : 'Your name (optional)'}</label>
                 <input
+                  id="complaint-name"
                   type="text"
                   value={citizenName}
                   onChange={(e) => setCitizenName(e.target.value)}
@@ -433,8 +407,9 @@ export const ComplaintFormModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-gray-700 font-semibold mb-1">Citizen Contact Number</label>
+                <label htmlFor="complaint-phone" className="block text-gray-700 font-semibold mb-1">{currentLang === 'ta' ? 'தொடர்பு எண் (விருப்பம்)' : 'Contact number (optional)'}</label>
                 <input
+                  id="complaint-phone"
                   type="text"
                   value={citizenPhone}
                   onChange={(e) => setCitizenPhone(e.target.value)}
@@ -445,10 +420,11 @@ export const ComplaintFormModal: React.FC<Props> = ({
 
             {/* Photo URL */}
             <div>
-              <label className="block text-gray-700 font-semibold mb-1">
-                Photo Evidence URL (Unsplash or direct image link)
+              <label htmlFor="complaint-photo" className="block text-gray-700 font-semibold mb-1">
+                {currentLang === 'ta' ? 'புகைப்பட இணைப்பு (விருப்பம்)' : 'Photo evidence URL (optional)'}
               </label>
               <input
+                id="complaint-photo"
                 type="url"
                 value={photoUrl}
                 onChange={(e) => setPhotoUrl(e.target.value)}
@@ -478,7 +454,8 @@ export const ComplaintFormModal: React.FC<Props> = ({
                 <span>Submit & Run Recurrence Check</span>
               </button>
             </div>
-          </form>
+          </form>}
+          {submissionResult && <div className="pt-3"><button type="button" className="civic-button civic-button-primary" onClick={() => { onSubmitSuccess(); onClose(); }}>View my reports <span aria-hidden="true">→</span></button></div>}
         </div>
       </div>
     </div>

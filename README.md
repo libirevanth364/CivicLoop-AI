@@ -1,12 +1,8 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# CivicLoop AI
 
-# Run and deploy your AI Studio app
+CivicLoop AI supports Chennai residents and civic operations teams through a role-aware complaint and infrastructure service workflow.
 
-This contains everything you need to run your app locally.
-
-View your app in AI Studio: https://ai.studio/apps/bdbe5719-0d85-4a20-a223-790818a3bc7e
+The frontend design tokens, responsive layout, role navigation, form patterns, and accessibility decisions are documented in [the CivicLoop frontend design system](docs/frontend-design-system.md).
 
 ## Run Locally
 

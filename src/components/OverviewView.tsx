@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Layers,
   Clock,
@@ -14,7 +14,6 @@ import {
   BarChart2,
   Activity,
   FileDown,
-  Calendar,
   Filter,
   CheckCircle,
   XCircle,
@@ -33,7 +32,6 @@ interface Props {
   complaints: Complaint[];
   onSelectCluster: (cluster: RecurrenceCluster) => void;
   onNavigateToTab: (tab: any) => void;
-  onOpenReportModal: () => void;
   currentLang: Language;
 }
 
@@ -43,11 +41,21 @@ export const OverviewView: React.FC<Props> = ({
   complaints,
   onSelectCluster,
   onNavigateToTab,
-  onOpenReportModal,
   currentLang,
 }) => {
   const t = translations[currentLang];
-  const [selectedPeriod, setSelectedPeriod] = useState<'30d' | 'monsoon' | 'year'>('30d');
+  const lastSevenDays = Array.from({ length: 7 }, (_, offset) => {
+    const date = new Date();
+    date.setHours(0, 0, 0, 0);
+    date.setDate(date.getDate() - (6 - offset));
+    const dayComplaints = complaints.filter((complaint) => {
+      const created = new Date(complaint.createdAt);
+      return created.getFullYear() === date.getFullYear() && created.getMonth() === date.getMonth() && created.getDate() === date.getDate();
+    });
+    const recurring = dayComplaints.filter((complaint) => clusters.some((cluster) => cluster.id === complaint.clusterId && cluster.recurrenceCount > 1)).length;
+    return { day: new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(date), total: dayComplaints.length, recurrent: recurring };
+  });
+  const maxDaily = Math.max(1, ...lastSevenDays.map((day) => day.total));
 
   // Top critical recurrence hotspots
   const topHotspots = [...clusters]
@@ -73,7 +81,7 @@ export const OverviewView: React.FC<Props> = ({
   // Status counts
   const verifiedCount = stats?.verifiedRepairs ?? clusters.reduce((acc, c) => acc + c.inspections.filter(i => i.approvalStatus === 'approved_verified').length, 0);
   const openCount = stats?.unresolvedCases ?? complaints.filter(c => c.status !== 'verified_resolved').length;
-  const recurringCount = stats?.recurringIncidents ?? clusters.length;
+  const recurringCount = stats?.recurringIncidents ?? clusters.filter((cluster) => cluster.recurrenceCount > 1).length;
   const totalCount = stats?.totalComplaints ?? complaints.length;
 
   // Pending inspections queue
@@ -100,34 +108,6 @@ export const OverviewView: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Time-period filter */}
-          <div className="flex items-center bg-white border border-gray-200 rounded-lg p-0.5 text-xs font-medium text-gray-600 shadow-2xs">
-            <button
-              onClick={() => setSelectedPeriod('30d')}
-              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
-                selectedPeriod === '30d' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'hover:text-gray-900'
-              }`}
-            >
-              Last 30 Days
-            </button>
-            <button
-              onClick={() => setSelectedPeriod('monsoon')}
-              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
-                selectedPeriod === 'monsoon' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'hover:text-gray-900'
-              }`}
-            >
-              Monsoon Season
-            </button>
-            <button
-              onClick={() => setSelectedPeriod('year')}
-              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
-                selectedPeriod === 'year' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'hover:text-gray-900'
-              }`}
-            >
-              YTD 2026
-            </button>
-          </div>
-
           {/* Export Report button */}
           <button
             onClick={() => exportDashboardStatsPDF(stats, clusters)}
@@ -138,14 +118,6 @@ export const OverviewView: React.FC<Props> = ({
             <span>Export Report</span>
           </button>
 
-          {/* Report Complaint button */}
-          <button
-            onClick={onOpenReportModal}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs shadow-xs transition cursor-pointer"
-          >
-            <ArrowUpRight className="w-3.5 h-3.5" />
-            <span>Report Complaint</span>
-          </button>
         </div>
       </div>
 
@@ -166,7 +138,7 @@ export const OverviewView: React.FC<Props> = ({
                 </span>
               </div>
               <p className="text-xs text-rose-700 mt-0.5 max-w-3xl leading-relaxed">
-                New waterlogging complaints were registered at {relapsedClusters.map((c) => c.area.split(' ')[0]).slice(0, 3).join(', ')} within 30 days of completed repair works. Indicates drainage invert elevation error or tidal backpressure.
+                New complaints have been recorded at {relapsedClusters.map((c) => c.area.split(' ')[0]).slice(0, 3).join(', ')} after a recorded repair. Review the case history before assigning follow-up work.
               </p>
             </div>
           </div>
@@ -181,7 +153,7 @@ export const OverviewView: React.FC<Props> = ({
       )}
 
       {/* 4 Primary Operational KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="civic-metrics-strip grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* 1. Total Complaints */}
         <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-2xs space-y-3">
           <div className="flex items-center justify-between text-gray-500">
@@ -195,18 +167,11 @@ export const OverviewView: React.FC<Props> = ({
               <span className="text-3xl font-extrabold text-gray-900 tracking-tight tabular-nums">
                 {totalCount}
               </span>
-              <span className="text-xs font-semibold text-emerald-600 flex items-center gap-0.5">
-                <TrendingUp className="w-3 h-3" /> +12% vs last month
-              </span>
             </div>
             <div className="flex items-center justify-between text-[11px] text-gray-500 pt-1">
               <span>Chennai citywide intake</span>
               <span className="font-mono text-gray-600">15 Zones</span>
             </div>
-          </div>
-          {/* Subtle progress bar */}
-          <div className="h-1 w-full bg-gray-100 rounded-full overflow-hidden">
-            <div className="h-full bg-indigo-600 rounded-full w-[70%]" />
           </div>
         </div>
 
@@ -223,10 +188,10 @@ export const OverviewView: React.FC<Props> = ({
               <span className="text-3xl font-extrabold text-amber-700 tracking-tight tabular-nums">
                 {openCount}
               </span>
-              <span className="text-xs text-gray-500">under active SLA</span>
+              <span className="text-xs text-gray-500">not yet verified resolved</span>
             </div>
             <div className="flex items-center justify-between text-[11px] text-gray-500 pt-1">
-              <span>Avg turnaround: {stats?.avgResolutionDays ?? 4.8} days</span>
+              <span>Average resolution: {stats ? `${stats.avgResolutionDays} days` : '—'}</span>
               <span className="font-semibold text-amber-700">{Math.round((openCount / (totalCount || 1)) * 100)}% pending</span>
             </div>
           </div>
@@ -249,16 +214,13 @@ export const OverviewView: React.FC<Props> = ({
                 {recurringCount}
               </span>
               <span className="text-xs font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">
-                {stats?.recurrenceRatePct ?? 75}% Rate
+                {stats ? `${stats.recurrenceRatePct}%` : '—'}
               </span>
             </div>
             <div className="flex items-center justify-between text-[11px] text-gray-500 pt-1">
               <span>{relapsedClusters.length} post-repair alarms</span>
-              <span className="font-semibold text-rose-600">High Defect Risk</span>
+              <span className="font-semibold text-rose-600">Recorded clusters</span>
             </div>
-          </div>
-          <div className="h-1 w-full bg-gray-100 rounded-full overflow-hidden">
-            <div className="h-full bg-rose-500 rounded-full w-[75%]" />
           </div>
         </div>
 
@@ -275,17 +237,11 @@ export const OverviewView: React.FC<Props> = ({
               <span className="text-3xl font-extrabold text-teal-700 tracking-tight tabular-nums">
                 {verifiedCount}
               </span>
-              <span className="text-xs font-semibold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded border border-teal-200">
-                100% Certified
-              </span>
             </div>
             <div className="flex items-center justify-between text-[11px] text-gray-500 pt-1">
               <span>Two-gate sign-off enforced</span>
               <span className="text-teal-700 font-medium">Physical QC</span>
             </div>
-          </div>
-          <div className="h-1 w-full bg-gray-100 rounded-full overflow-hidden">
-            <div className="h-full bg-teal-600 rounded-full w-[85%]" />
           </div>
         </div>
       </div>
@@ -298,10 +254,10 @@ export const OverviewView: React.FC<Props> = ({
             <div>
               <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
                 <Activity className="w-4 h-4 text-indigo-600" />
-                <span>Complaint Intake & Recurrence Surge Trend</span>
+                <span>Reports received · last 7 days</span>
               </h2>
               <p className="text-xs text-gray-500 mt-0.5">
-                Weekly volume tracking citizen filings vs clustered recurrent incidents
+                Daily counts from complaint records held by CivicLoop
               </p>
             </div>
             <div className="flex items-center gap-3 text-xs">
@@ -318,25 +274,17 @@ export const OverviewView: React.FC<Props> = ({
 
           {/* Simple Clean Responsive Bar Chart */}
           <div className="pt-4 grid grid-cols-7 gap-2 sm:gap-4 items-end h-44 border-b border-gray-200 pb-2">
-            {[
-              { day: 'Mon', total: 18, recurrent: 12 },
-              { day: 'Tue', total: 24, recurrent: 17 },
-              { day: 'Wed', total: 31, recurrent: 22 },
-              { day: 'Thu', total: 15, recurrent: 9 },
-              { day: 'Fri', total: 28, recurrent: 20 },
-              { day: 'Sat', total: 35, recurrent: 27 },
-              { day: 'Sun', total: 22, recurrent: 15 },
-            ].map((d) => (
+            {lastSevenDays.map((d) => (
               <div key={d.day} className="flex flex-col items-center gap-1.5 h-full justify-end group">
                 <div className="w-full flex items-end justify-center gap-1 sm:gap-1.5 h-32">
                   <div
                     className="w-3 sm:w-5 bg-indigo-600 rounded-t-sm transition-all group-hover:bg-indigo-700"
-                    style={{ height: `${(d.total / 35) * 100}%` }}
+                    style={{ height: `${d.total ? Math.max(8, (d.total / maxDaily) * 100) : 0}%` }}
                     title={`${d.day}: ${d.total} Complaints`}
                   />
                   <div
                     className="w-3 sm:w-5 bg-rose-500 rounded-t-sm transition-all group-hover:bg-rose-600"
-                    style={{ height: `${(d.recurrent / 35) * 100}%` }}
+                    style={{ height: `${d.recurrent ? Math.max(8, (d.recurrent / maxDaily) * 100) : 0}%` }}
                     title={`${d.day}: ${d.recurrent} Recurrent Hotspots`}
                   />
                 </div>
@@ -346,10 +294,10 @@ export const OverviewView: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center justify-between text-xs text-gray-500 pt-1">
-            <span>Peak rainfall correlation observed on Saturday (35 complaints, 27 recurrent hotspots)</span>
-            <span className="text-indigo-600 font-semibold cursor-pointer" onClick={() => onNavigateToTab('analytics')}>
-              View Detailed Analytics →
-            </span>
+            <span>Bars show recorded counts only. No rainfall correlation is inferred.</span>
+            <button type="button" className="text-indigo-600 font-semibold cursor-pointer" onClick={() => onNavigateToTab('analytics')}>
+              View reports <span aria-hidden="true">→</span>
+            </button>
           </div>
         </div>
 
@@ -488,13 +436,7 @@ export const OverviewView: React.FC<Props> = ({
             </div>
 
             <div className="space-y-3">
-              {(stats?.topVulnerableZones || [
-                { zone: 'Zone 13 - Adyar', count: 4 },
-                { zone: 'Zone 10 - Kodambakkam', count: 3 },
-                { zone: 'Zone 14 - Perungudi', count: 3 },
-                { zone: 'Zone 6 - Thiru-Vi-Ka Nagar', count: 2 },
-                { zone: 'Zone 4 - Tondiarpet', count: 1 },
-              ]).map((item, idx) => (
+              {(stats?.topVulnerableZones || []).map((item, idx) => (
                 <div key={item.zone} className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs font-medium">
                     <span className="text-gray-800">
@@ -508,7 +450,7 @@ export const OverviewView: React.FC<Props> = ({
                     <div
                       className="h-full bg-indigo-600 rounded-full transition-all duration-500"
                       style={{
-                        width: `${Math.min(100, (item.count / 4) * 100)}%`,
+                        width: `${Math.min(100, (item.count / Math.max(1, stats?.topVulnerableZones[0]?.count || 1)) * 100)}%`,
                       }}
                     />
                   </div>
@@ -558,23 +500,6 @@ export const OverviewView: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* AI Operational Advisory Box */}
-          <div className="bg-indigo-50/70 p-4 rounded-xl border border-indigo-100 text-xs space-y-2">
-            <div className="flex items-center gap-1.5 font-bold text-indigo-900 text-xs">
-              <Sparkles className="w-4 h-4 text-indigo-600" />
-              <span>Gemini Operational Advisory</span>
-            </div>
-            <p className="text-gray-600 leading-relaxed text-[11px]">
-              Hydrological telemetry shows tidal backpressure along the Buckingham Canal is currently throttling gravity discharge at Velachery (Ward 178) and Stephenson Road (Ward 72).
-            </p>
-            <button
-              onClick={() => onNavigateToTab('chatbot')}
-              className="text-xs font-bold text-indigo-700 hover:text-indigo-800 flex items-center gap-1 cursor-pointer pt-1"
-            >
-              <span>Consult AI Hydrology Specialist</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
         </div>
       </div>
     </div>

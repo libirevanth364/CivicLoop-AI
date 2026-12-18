@@ -266,7 +266,7 @@ export const RecurrenceIntelligenceView: React.FC<Props> = ({
             <option value="all">All Recurrence States</option>
             <option value="relapse">⚠️ Post-Repair Relapses Only</option>
             <option value="pending_inspection">⏳ Pending Field Inspection</option>
-            <option value="chronic">🔥 Chronic Active</option>
+            <option value="chronic">Chronic active</option>
             <option value="verified">✅ Verified Resolved</option>
           </select>
         </div>

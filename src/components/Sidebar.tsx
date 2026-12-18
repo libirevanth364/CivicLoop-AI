@@ -1,269 +1,89 @@
 import React from 'react';
-import {
-  LayoutDashboard,
-  Layers,
-  MapPin,
-  FileText,
-  ShieldAlert,
-  Wrench,
-  BarChart3,
-  Bot,
-  Settings,
-  Building2,
-  AlertTriangle,
-  RefreshCw,
-  CheckCircle2,
-  ChevronRight,
-  ShieldCheck,
-  UserCheck,
-  User,
-  LogOut,
-  LogIn,
-  X
-} from 'lucide-react';
-import { Language, translations } from '../i18n';
-import { User as FirebaseUser } from 'firebase/auth';
+import { Activity, BarChart3, Bot, ClipboardList, FileText, Layers, LogOut, MapPin, Menu, Settings, ShieldCheck, Wrench, X } from 'lucide-react';
+import type { User as FirebaseUser } from 'firebase/auth';
+import { translations, type Language } from '../i18n';
+import { CivicLoopMark } from './CivicLoopMark';
 
-export type NavTab =
-  | 'overview'
-  | 'complaints'
-  | 'recurrence'
-  | 'map'
-  | 'inspections'
-  | 'analytics'
-  | 'chatbot'
-  | 'settings';
+export type AppRole = 'citizen' | 'officer' | 'engineer' | 'admin';
+export type NavTab = 'overview' | 'complaints' | 'recurrence' | 'map' | 'inspections' | 'analytics' | 'chatbot' | 'settings';
 
 interface Props {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   currentLang: Language;
   postRepairRelapseCount: number;
-  onResetDemo: () => void;
-  isResetting: boolean;
   currentUser: FirebaseUser | null;
-  isAdmin: boolean;
+  role: AppRole;
   onSignIn: () => void;
   onSignOut: () => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }
 
-export const Sidebar: React.FC<Props> = ({
-  activeTab,
-  onSelectTab,
-  currentLang,
-  postRepairRelapseCount,
-  onResetDemo,
-  isResetting,
-  currentUser,
-  isAdmin,
-  onSignIn,
-  onSignOut,
-  mobileOpen = false,
-  onCloseMobile,
-}) => {
-  const t = translations[currentLang];
+const staffItems = [
+  { id: 'overview', label: 'Operations', icon: Activity, roles: ['officer', 'engineer', 'admin'] },
+  { id: 'complaints', label: 'Complaints', icon: FileText, roles: ['officer', 'engineer', 'admin'] },
+  { id: 'recurrence', label: 'Recurring issues', icon: Layers, roles: ['officer', 'engineer', 'admin'] },
+  { id: 'map', label: 'Service map', icon: MapPin, roles: ['officer', 'engineer', 'admin'] },
+  { id: 'inspections', label: 'Inspections', icon: ClipboardList, roles: ['engineer', 'admin'] },
+  { id: 'analytics', label: 'Reports', icon: BarChart3, roles: ['officer', 'admin'] },
+  { id: 'chatbot', label: 'Civic assistant', icon: Bot, roles: ['citizen', 'officer', 'engineer', 'admin'] },
+  { id: 'settings', label: 'Account', icon: Settings, roles: ['citizen', 'officer', 'engineer', 'admin'] },
+] as const;
 
-  const navItems = [
-    {
-      id: 'overview' as NavTab,
-      label: t.overview,
-      icon: LayoutDashboard,
-    },
-    {
-      id: 'complaints' as NavTab,
-      label: t.complaints,
-      icon: FileText,
-    },
-    {
-      id: 'recurrence' as NavTab,
-      label: t.recurrence,
-      icon: Layers,
-      highlight: true,
-      badge: postRepairRelapseCount > 0 ? `${postRepairRelapseCount} Alarms` : undefined,
-      badgeColor: 'bg-rose-50 text-rose-700 border border-rose-200 font-bold',
-    },
-    {
-      id: 'map' as NavTab,
-      label: t.hotspotMap,
-      icon: MapPin,
-    },
-    {
-      id: 'inspections' as NavTab,
-      label: t.inspections,
-      icon: Wrench,
-    },
-    {
-      id: 'analytics' as NavTab,
-      label: t.analytics,
-      icon: BarChart3,
-    },
-    {
-      id: 'chatbot' as NavTab,
-      label: t.chatbot,
-      icon: Bot,
-    },
-    {
-      id: 'settings' as NavTab,
-      label: t.settings,
-      icon: Settings,
-    },
-  ];
+const citizenItems = [
+  { id: 'overview', label: 'My service', icon: Activity },
+  { id: 'complaints', label: 'My reports', icon: FileText },
+  { id: 'chatbot', label: 'Civic assistant', icon: Bot },
+  { id: 'settings', label: 'Account', icon: Settings },
+] as const;
+
+export const Sidebar: React.FC<Props> = ({ activeTab, onSelectTab, currentLang, postRepairRelapseCount, currentUser, role, onSignIn, onSignOut, mobileOpen = false, onCloseMobile }) => {
+  const items = role === 'citizen' ? citizenItems : staffItems.filter((item) => item.roles.some((itemRole) => itemRole === role));
+  const t = translations[currentLang];
+  const roleLabel = currentLang === 'ta'
+    ? ({ citizen: 'குடியிருப்பாளர்', officer: 'அலுவலர்', engineer: 'களப் பொறியாளர்', admin: 'நிர்வாகி' } as const)[role]
+    : role === 'citizen' ? 'Resident' : role === 'admin' ? 'Administrator' : role === 'engineer' ? 'Field engineer' : 'Civic officer';
+  const navLabel = (id: NavTab, fallback: string) => currentLang === 'ta'
+    ? ({ overview: role === 'citizen' ? 'என் சேவை' : t.overview, complaints: role === 'citizen' ? 'என் புகார்கள்' : t.complaints, recurrence: t.recurrence, map: t.hotspotMap, inspections: t.inspections, analytics: t.analytics, chatbot: t.chatbot, settings: t.settings } as Record<NavTab, string>)[id]
+    : role === 'citizen' && id === 'overview' ? 'My service' : role === 'citizen' && id === 'complaints' ? 'My reports' : fallback;
 
   return (
-    <aside
-      className={`fixed md:sticky top-0 z-40 h-screen w-64 bg-white border-r border-gray-200 flex flex-col justify-between shrink-0 shadow-2xs select-none transition-transform duration-200 ease-in-out ${
-        mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
-      }`}
-    >
-      {/* Top: Logo & Nav items */}
-      <div className="p-4 space-y-5 overflow-y-auto">
-        {/* Brand */}
-        <div className="flex items-center justify-between px-1.5 py-1">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/20 shrink-0 font-bold">
-              <Building2 className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="font-bold text-gray-900 text-sm tracking-tight truncate">
-                  CivicLoop AI
-                </span>
-                <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded border border-indigo-200 uppercase">
-                  GCC
-                </span>
-              </div>
-              <p className="text-[10px] text-gray-500 font-medium truncate">
-                Recurrence Intelligence
-              </p>
-            </div>
+    <>
+      {mobileOpen && <button aria-label="Close navigation" onClick={onCloseMobile} className="civic-sidebar-backdrop md:hidden" />}
+      <aside id="primary-navigation" className={`civic-sidebar ${mobileOpen ? 'is-open' : ''}`} aria-label="Primary navigation">
+        <div className="civic-sidebar-top">
+          <div className="civic-brand-row">
+            <a href="#main-content" className="civic-brand" aria-label="CivicLoop home">
+              <span className="civic-brand-mark"><CivicLoopMark size={23} /></span>
+              <span className="civic-brand-copy"><strong>CivicLoop</strong><small>Chennai civic services</small></span>
+            </a>
+            <button className="civic-icon-button civic-mobile-close md:hidden" aria-label="Close navigation" onClick={onCloseMobile}><X size={18} /></button>
           </div>
-
-          {/* Close button for mobile */}
-          {onCloseMobile && (
-            <button
-              onClick={onCloseMobile}
-              className="md:hidden p-1 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-100"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <p className="civic-nav-caption">{role === 'citizen' ? (currentLang === 'ta' ? 'உங்கள் சேவைகள்' : 'YOUR SERVICES') : (currentLang === 'ta' ? 'பணியிடம்' : 'WORKSPACE')}</p>
+          <nav className="civic-nav-list">
+            {items.map((item) => {
+              const Icon = item.icon;
+              const selected = activeTab === item.id;
+              const badge = item.id === 'recurrence' && postRepairRelapseCount > 0 ? postRepairRelapseCount : null;
+              return <button key={item.id} type="button" onClick={() => { onSelectTab(item.id); onCloseMobile?.(); }} className={`civic-nav-link ${selected ? 'is-active' : ''}`} aria-current={selected ? 'page' : undefined}>
+                <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+                <span>{navLabel(item.id, item.label)}</span>
+                {badge !== null && <span className="civic-nav-badge" aria-label={`${badge} active recurrence alerts`}>{badge}</span>}
+              </button>;
+            })}
+          </nav>
         </div>
 
-        {/* Navigation links */}
-        <nav className="space-y-1">
-          <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider px-3 pb-1">
-            Core Modules
+        <div className="civic-sidebar-bottom">
+          {role !== 'citizen' && <div className="civic-workspace-note"><span className="civic-status-dot" aria-hidden="true" />Greater Chennai Corporation</div>}
+          <div className="civic-account">
+            {currentUser?.photoURL ? <img src={currentUser.photoURL} alt="" className="civic-avatar" /> : <span className="civic-avatar civic-avatar-initial" aria-hidden="true">{(currentUser?.displayName || 'C').slice(0, 1).toUpperCase()}</span>}
+            <span className="civic-account-copy"><strong>{currentUser?.displayName || 'CivicLoop user'}</strong><small>{roleLabel}</small></span>
+            {currentUser ? <button type="button" className="civic-icon-button civic-signout" onClick={onSignOut} aria-label="Sign out"><LogOut size={17} /></button> : <button type="button" className="civic-signin-link" onClick={onSignIn}>Sign in <ShieldCheck size={15} /></button>}
           </div>
-
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => {
-                  onSelectTab(item.id);
-                  if (onCloseMobile) onCloseMobile();
-                }}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer group ${
-                  isActive
-                    ? 'bg-indigo-50 text-indigo-700 font-semibold shadow-2xs'
-                    : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Icon
-                    className={`w-4 h-4 shrink-0 transition ${
-                      isActive ? 'text-indigo-600' : 'text-gray-400 group-hover:text-gray-600'
-                    }`}
-                  />
-                  <span className="truncate">{item.label}</span>
-                </div>
-
-                {item.badge && (
-                  <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded whitespace-nowrap ml-2 ${item.badgeColor}`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-      </div>
-
-      {/* Bottom: Municipal Workspace & User Profile */}
-      <div className="p-3.5 border-t border-gray-200 space-y-2.5 bg-gray-50/50">
-        {/* Workspace Card */}
-        <div className="bg-white p-2.5 rounded-lg border border-gray-200 shadow-2xs space-y-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="font-semibold text-gray-900">Command Basin</span>
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" title="System Live" />
-          </div>
-          <p className="text-[10px] text-gray-500 font-medium truncate">
-            Greater Chennai Corporation • ISWD-2026
-          </p>
         </div>
-
-        {/* User Account / Role */}
-        <div className="bg-white p-2.5 rounded-lg border border-gray-200 shadow-2xs flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            {currentUser?.photoURL ? (
-              <img
-                src={currentUser.photoURL}
-                alt={currentUser.displayName || 'Signed-in user'}
-                className="w-7 h-7 rounded-full border border-indigo-200 object-cover shrink-0"
-              />
-            ) : (
-              <div className="w-7 h-7 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
-                CL
-              </div>
-            )}
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-gray-900 truncate">
-                {currentUser?.displayName || 'CivicLoop User'}
-              </p>
-              <p className="text-[10px] text-gray-500 truncate">
-                {currentUser ? 'Authenticated account' : 'Sign in to continue'}
-              </p>
-            </div>
-          </div>
-
-          {currentUser ? (
-            <button
-              onClick={onSignOut}
-              className="p-1 rounded text-gray-400 hover:text-rose-600 hover:bg-gray-100 transition cursor-pointer"
-              title="Sign Out"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <button
-              onClick={onSignIn}
-              className="p-1 rounded text-gray-400 hover:text-indigo-600 hover:bg-gray-100 transition cursor-pointer"
-              title="Sign In with Google"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-
-        {/* Reset Demo Button */}
-        {isAdmin && (
-          <button
-            onClick={onResetDemo}
-            disabled={isResetting}
-            className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 hover:text-gray-900 text-[11px] font-medium shadow-2xs transition cursor-pointer disabled:opacity-50"
-            title="Restore baseline 16 Chennai complaints and 10 clusters"
-          >
-            <RefreshCw className={`w-3 h-3 ${isResetting ? 'animate-spin' : ''}`} />
-            <span>{t.resetDemo}</span>
-          </button>
-        )}
-      </div>
-    </aside>
+      </aside>
+    </>
   );
 };

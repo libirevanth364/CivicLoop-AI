@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Language, translations } from '../i18n';
 import { authenticatedFetch } from '../firebase';
+import type { AppRole } from './Sidebar';
 
 interface ChatMessage {
   id: string;
@@ -30,16 +31,18 @@ interface ChatMessage {
 
 interface Props {
   currentLang: Language;
+  role: AppRole;
 }
 
-export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
+export const CivicChatbotView: React.FC<Props> = ({ currentLang, role }) => {
   const t = translations[currentLang];
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome-1',
       role: 'assistant',
-      content:
-        'Vanakkam! I am the CivicLoop AI Municipal Assistant for Greater Chennai Corporation. You can query me on chronic flood recurrence hotspots, hydrological root-cause hypotheses, ward inspection protocols, or search nearby Chennai relief centers using Google Maps Grounding.',
+      content: role === 'citizen'
+        ? 'Hello. I can explain how to report a local civic issue and help you find public services. Sign in to CivicLoop to follow reports linked to your account.'
+        : 'Hello. Ask about recorded complaint clusters, repair history, or inspection workflows. AI analysis is advisory; use case records and field verification for operational decisions.',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
@@ -52,6 +55,8 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
 
   // Maps Grounding toggle
   const [enableMapsGrounding, setEnableMapsGrounding] = useState(false);
+  const [mapsLocation, setMapsLocation] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [locationMessage, setLocationMessage] = useState('');
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -89,8 +94,8 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             query: userText,
-            latitude: 13.025,
-            longitude: 80.23,
+            latitude: mapsLocation?.latitude ?? 13.025,
+            longitude: mapsLocation?.longitude ?? 80.23,
           }),
         });
         const data = await res.json();
@@ -176,8 +181,17 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
     ]);
   };
 
+  const handleUseCurrentLocation = () => {
+    if (!navigator.geolocation) { setLocationMessage('Location is not available in this browser.'); return; }
+    setLocationMessage('Requesting location permission…');
+    navigator.geolocation.getCurrentPosition((position) => {
+      setMapsLocation({ latitude: position.coords.latitude, longitude: position.coords.longitude });
+      setLocationMessage('Maps results will use your current location.');
+    }, () => setLocationMessage('Location was not shared. Maps results will use central Chennai.'), { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 });
+  };
+
   return (
-    <div className="flex flex-col h-[740px] bg-white rounded-xl border border-gray-200 shadow-2xs overflow-hidden max-w-5xl mx-auto">
+    <div className="civic-chat-frame flex flex-col h-[740px] bg-white rounded-xl border border-gray-200 shadow-2xs overflow-hidden max-w-5xl mx-auto">
       {/* Header & Controls */}
       <div className="p-4 bg-gray-50/70 border-b border-gray-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -200,7 +214,8 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
         {/* Configuration Selectors */}
         <div className="flex flex-wrap items-center gap-2">
           {/* Role selector */}
-          <select
+          {role !== 'citizen' && <select
+            aria-label="Assistant perspective"
             value={selectedRole}
             onChange={(e) => setSelectedRole(
               e.target.value === 'hydrologist'
@@ -211,25 +226,28 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
             )}
             className="bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
           >
-            <option value="hydrologist">🌊 Hydrology Specialist</option>
-            <option value="ward_officer">📋 Ward Executive Engineer</option>
-            <option value="citizen_guide">🤝 Citizen Assistant</option>
-          </select>
+            <option value="hydrologist">Drainage and hydrology</option>
+            <option value="ward_officer">Ward operations</option>
+            <option value="citizen_guide">Resident guidance</option>
+          </select>}
 
           {/* Google Maps Grounding Toggle */}
           <button
             type="button"
             onClick={() => setEnableMapsGrounding(!enableMapsGrounding)}
+            aria-pressed={enableMapsGrounding}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer flex items-center gap-1.5 ${
               enableMapsGrounding
                 ? 'bg-rose-50 border-rose-200 text-rose-700'
                 : 'bg-white border-gray-200 text-gray-600 hover:text-gray-900'
             }`}
-            title="Ground answers with Google Maps places & locations"
+            title={enableMapsGrounding ? 'Turn off map search' : 'Search for places and services on Google Maps'}
           >
             <MapPin className="w-3.5 h-3.5" />
             <span>Maps Grounding</span>
           </button>
+
+          {enableMapsGrounding && <button type="button" className="civic-button civic-button-secondary civic-location-button" onClick={handleUseCurrentLocation}>{mapsLocation ? 'Using current location' : 'Use current location'}</button>}
 
           <button
             onClick={clearChat}
@@ -239,6 +257,7 @@ export const CivicChatbotView: React.FC<Props> = ({ currentLang }) => {
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
         </div>
+        {enableMapsGrounding && <p className="civic-map-location-note" role="status">{locationMessage || (mapsLocation ? 'Maps results will use your current location.' : 'Maps results use central Chennai unless you choose to share your current location.')}</p>}
       </div>
 
       {/* Messages Scroll Area */}
